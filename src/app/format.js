@@ -2,7 +2,12 @@
 
 export const kmh = (metresPerSecond) => `${Math.round(metresPerSecond * 3.6)} km/h`;
 export const minutes = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-export const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export const km = (metres) => `${metres < 100000 ? (Math.floor(metres / 100) / 10).toLocaleString('en-GB') : Math.floor(metres / 1000).toLocaleString('en-GB')} km`;
+export const hours = (s) => {
+  const m = Math.floor(s / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60).toLocaleString('en-GB')} h ${m % 60} min`;
+};
+export const count = (n, one, many = `${one}s`) => `${n.toLocaleString('en-GB')} ${n === 1 ? one : many}`;
 export const esc = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 /** Date and time of an exit, in the time zone of the jump itself. Null if unknown. */

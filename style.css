@@ -61,6 +61,20 @@ button.line{width:100%;border-width:0 0 1px;text-align:left}
 .chips button,.small{min-height:44px;border:1px solid var(--soft);border-radius:22px;background:none;padding:0 16px}
 .name{display:grid;grid-template-columns:1fr auto;gap:12px;align-items:center;margin-top:8px}
 a{color:var(--link)}
+a.big{display:grid;place-items:center;text-decoration:none}
+.cheer{background:var(--tint);padding:18px 20px;border-bottom:1px solid var(--line)}
+.cheer h2{margin:0;font-size:24px;line-height:1.2}
+.cheer p{margin:6px 0 14px}
+.cheer .big,.cheer .plain{min-height:48px;margin:0;border-radius:24px}
+.way{height:10px;border-radius:5px;background:var(--deep);margin:14px 0 20px;overflow:hidden}
+.way i{display:block;height:100%;background:#fff}
+.bar{display:grid;grid-template-columns:1fr auto;gap:2px 12px;margin-top:10px}
+.bar span{overflow-wrap:anywhere}
+.bar i{grid-column:1/-1;height:8px;border-radius:4px;background:var(--slab)}
+.stone{display:flex;justify-content:space-between;align-items:center;gap:16px;min-height:60px;padding:8px 0;border-bottom:1px solid var(--line);text-decoration:none}
+.stone span:last-child{flex:none}
+.stone b{display:block;font-weight:600;color:var(--ink)}
+#picture{display:block;width:100%;height:auto;aspect-ratio:4/5;border-radius:14px;background:var(--slab);margin-top:14px}
 label{display:block;font-weight:600;font-size:15px;margin:14px 0 6px}
 select,input,textarea{width:100%;min-height:48px;border:1px solid var(--soft);border-radius:12px;background:var(--bg);padding:0 12px}
 textarea{padding:10px 12px;resize:vertical}

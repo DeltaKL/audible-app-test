@@ -12,7 +12,7 @@ export function canSendFiles() {
 }
 
 /** Opens the share menu. False if the person cancelled. */
-export async function sendFile(name, text, type) {
+export async function sendFile(name, text /* or a Blob */, type) {
   try {
     await navigator.share({ files: [make(name, text, type)] });
     return true;

@@ -3,7 +3,7 @@
 import { showHeight } from '../heights.js';
 import { readCurve } from '../audible/messages.js';
 import { alarmPoints, curveSvg } from './curve.js';
-import { count, esc, kmh, minutes, weatherText, when } from './format.js';
+import { count, esc, hours, km, kmh, minutes, weatherText, when } from './format.js';
 import { KINDS, NAMES, TYPES } from '../logbook/details.js';
 import { LONGEST, formOf } from '../logbook/form.js';
 
@@ -54,7 +54,60 @@ function backupLine({ jumps, notBackedUp }) {
   return `<a class="line" href="#backup">${count(notBackedUp, 'jump')} ${notBackedUp === 1 ? 'is' : 'are'} not in a backup yet</a>`;
 }
 
-export function logbook({ jumps, status, busy, unit, width, notBackedUp, deleted }) {
+function milestoneCard(m) {
+  return `<section class="cheer" aria-label="Milestone">
+      <div><h2>${m.you}</h2><p>${milestoneFacts(m)} ${m.line}</p></div>
+      <div class="two"><a class="big" href="#share-${m.id}">Share</a><button class="plain" data-do="cheered">Nice, close</button></div>
+    </section>`;
+}
+
+/** What was added up when the milestone was passed. */
+export const milestoneFacts = (m) =>
+  m.kind === 'time' ? `${hours(m.freefall)} of freefall in ${count(m.jumps, 'jump')}.` : `${km(m.metres)} of freefall${m.kind === 'count' ? ' in this logbook' : ` in ${count(m.jumps, 'jump')}`}.`;
+
+export function statistics({ stats: { total: t, years, names, guesses, reached, next } }) {
+  if (!t.jumps) return '<div class="pad" style="padding-top:20px"><h1>Statistics</h1><p>Here your jumps are added up. Fetch jumps or add one by hand first.</p></div>';
+  const facts = [
+    ['Freefall', km(t.metres)], ['Time in freefall', hours(t.freefall)], ['Under canopy', hours(t.canopy)], ['Jumps', t.jumps.toLocaleString('en-GB')], ['Days', t.days.toLocaleString('en-GB')],
+  ];
+  const missing = [
+    t.withoutDistance && `${count(t.withoutDistance, 'jump')} without altitudes`,
+    t.withoutTime && `${count(t.withoutTime, 'jump')} without a freefall time`,
+  ].filter(Boolean);
+  const bars = (title, list) => {
+    if (!list.length) return '';
+    const most = Math.max(...list.map(([, n]) => n));
+    const more = list.length - 10;
+    return `<h2>${title}</h2>${list.slice(0, 10).map(([name, n]) => `<div class="bar"><span>${esc(name)}</span><b>${n.toLocaleString('en-GB')}</b><i style="width:${((n / most) * 100).toFixed(1)}%"></i></div>`).join('')}
+      ${more > 0 ? `<p class="hint">And ${more} more.</p>` : ''}`;
+  };
+  return `<div class="slab">${PRACTICE}<h1>Statistics</h1>
+      ${next ? `<p>Next: ${next.what}. ${km(next.left)} to go, about ${count(next.jumps, 'jump')}.</p>
+      <div class="way" role="img" aria-label="${Math.floor(((next.at - next.left) / next.at) * 100)}% of the way"><i style="width:${(((next.at - next.left) / next.at) * 100).toFixed(1)}%"></i></div>` : '<br>'}
+    </div>
+    <dl class="facts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd class="n">${v}</dd></div>`).join('')}</dl>
+    <div class="pad">
+      <p class="soft" style="margin:0">All jumps in this logbook together.${missing.length ? ` Not complete: ${missing.join(', ')}.` : ''}</p>
+      ${reached.length ? `<h2>Milestones</h2>${reached.map((m) => `<a class="stone" href="#share-${m.id}"><span><b>${m.you}</b><small>${when(m.exit) ?? 'Date unknown'}</small></span><span>Share</span></a>`).join('')}` : ''}
+      ${bars('Jumps per year', years)}
+      ${Object.entries(NAMES).map(([key, name]) => bars(name, names[key])).join('')}
+      ${guesses ? `<p class="soft">${count(guesses, 'jump')} still ${guesses === 1 ? 'has' : 'have'} details to check. Guesses do not count here.</p>` : ''}
+    </div>`;
+}
+
+export function share({ milestone: m, canSend, message }) {
+  return `<div class="pad" style="padding-top:20px"><h1>Share</h1>
+      <p id="message" role="status" ${message ? '' : 'hidden'} class="note">${esc(message)}</p>
+      <canvas id="picture" role="img" aria-label="${m.me}. ${milestoneFacts(m)} ${m.line}"></canvas>
+      <label for="extra">Add a line, if you want</label>
+      <input id="extra" maxlength="60" autocomplete="off" placeholder="For example your name">
+      <p class="hint">Only what you see in the picture is shared. No places, dates or names, unless you type them here.</p>
+      ${canSend ? '<button class="big" data-do="sendPicture" style="margin-top:20px">Share…</button>' : ''}
+      <button class="${canSend ? 'plain' : 'big'}" data-do="savePicture" ${canSend ? '' : 'style="margin-top:20px"'}>Save picture on this phone</button>
+      <button class="plain" data-do="goBack">Back</button></div>`;
+}
+
+export function logbook({ jumps, status, busy, unit, width, notBackedUp, deleted, celebrate }) {
   const latest = jumps.find((j) => j.curveState === 'whole');
   return `<div class="slab">${PRACTICE}
       <h1>${jumps.length ? count(jumps.length, 'jump') : 'No jumps yet'}</h1>
@@ -63,6 +116,7 @@ export function logbook({ jumps, status, busy, unit, width, notBackedUp, deleted
       <a class="second" href="#new">Add a jump by hand</a>
       ${latest ? curve(latest, { width, height: 110, unit }) : ''}
     </div>
+    ${celebrate ? milestoneCard(celebrate) : ''}
     ${deleted ? '<button class="line" data-do="putBack">Put the deleted jump back</button>' : ''}
     ${backupLine({ jumps, notBackedUp })}
     ${jumps.length && !jumps.some((j) => j.numberTyped) ? '<a class="line" href="#number">Set your own jump number</a>' : ''}

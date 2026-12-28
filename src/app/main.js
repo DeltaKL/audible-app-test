@@ -12,6 +12,8 @@ import * as screens from './screens.js';
 import { count } from './format.js';
 import { readBackup, writeBackup } from '../logbook/backup.js';
 import { writeCsv } from '../logbook/csv.js';
+import { addUp, toCelebrate } from '../logbook/statistics.js';
+import { drawPicture, pictureFile } from './picture.js';
 import { canSendFiles, saveFile, sendFile } from './files.js';
 import { audibleAfterRestore, loadAudible, makeJump, prepareTrouble, saveAudible } from './practice.js';
 import { appVersion, watchForUpdate } from './offline.js';
@@ -48,6 +50,7 @@ const state = {
   waiting: null, // a backup that was read and waits for a yes
   deleted: null, // id of the jump that was just deleted
   here: null, // position for the drop zone in the form
+  picture: null, // the picture to share, ready before the tap: the share menu does not wait
   draft: null, // a new jump that is being typed in
 };
 const KIND = 'practice';
@@ -83,7 +86,7 @@ async function formJump(id) {
   return { ...all, jump: all.jumps.find((j) => j.id === (id || state.draft.id)) };
 }
 
-const isForm = (name) => /^(edit-|new$|number$|names$)/.test(name);
+const isForm = (name) => /^(edit-|new$|number$|names$|share-)/.test(name);
 
 async function html(name) {
   const { unit } = state;
@@ -101,6 +104,12 @@ async function html(name) {
   const all = await look();
   if (name === 'names') return screens.names({ ...all, message: state.message });
   if (name === 'number' && all.jumps.length) return screens.number({ jump: all.jumps[0] });
+  if (name === 'statistics') return screens.statistics({ stats: addUp(all.jumps) });
+  if (name.startsWith('share-')) {
+    const milestone = addUp(all.jumps).reached.find((m) => m.id === name.slice(6));
+    if (milestone) return screens.share({ milestone, canSend: canSendFiles(), message: state.message });
+  }
+  const celebrate = toCelebrate(addUp(all.jumps).reached, (await book.getMeta('celebrated')) ?? []);
   const lastBackup = await book.getMeta('last backup');
   const notBackedUp = await book.changedSince(lastBackup ?? -1);
   if (name === 'backup') {
@@ -110,7 +119,7 @@ async function html(name) {
     const jump = all.jumps.find((j) => j.id === name.slice(5));
     if (jump) return screens.jump({ jump, unit, width, settings: jump.summary && (await book.settings(jump.deviceId, jump.summary.settingsNumber)) });
   }
-  return screens.logbook({ ...state, jumps: all.jumps, width, notBackedUp });
+  return screens.logbook({ ...state, jumps: all.jumps, width, notBackedUp, celebrate });
 }
 
 let drawing = 0;
@@ -124,9 +133,10 @@ async function draw() {
   main.innerHTML = page;
   main.scrollTop = scroll;
   shown = name;
-  const tab = ['audible', 'backup', 'names'].includes(name) ? 'audible' : 'logbook';
+  if ($('picture')) await paint();
+  const tab = name === 'statistics' || name.startsWith('share-') ? 'statistics' : ['audible', 'backup', 'names'].includes(name) ? 'audible' : 'logbook';
   $('nav').hidden = !state.welcomed;
-  $('nav').innerHTML = [['logbook', 'Logbook'], ['audible', 'Audible']]
+  $('nav').innerHTML = [['logbook', 'Logbook'], ['statistics', 'Statistics'], ['audible', 'Audible']]
     .map(([id, text]) => `<a href="#${id}" ${id === tab ? 'aria-current="page"' : ''}>${text}</a>`).join('');
 }
 
@@ -213,6 +223,42 @@ async function fetchJumps() {
     await draw();
     weather();
   }
+}
+
+// ---- milestones ----
+
+let painting = 0;
+/** Makes the picture again, with the line that is typed in now. */
+async function paint() {
+  const turn = ++painting;
+  state.picture = null;
+  const canvas = $('picture');
+  const milestone = addUp((await look()).jumps).reached.find((m) => m.id === screenName().slice(6));
+  if (!milestone || !canvas) return;
+  await drawPicture(canvas, { ...milestone, facts: screens.milestoneFacts(milestone), extra: $('extra')?.value.trim(), practice: KIND === 'practice' });
+  const file = await pictureFile(canvas);
+  if (turn === painting) state.picture = file;
+}
+
+/** Everything reached until now counts as seen. */
+async function celebrated() {
+  await book.setMeta('celebrated', addUp((await look()).jumps).reached.map((m) => m.id));
+}
+
+async function deliverPicture(deliver, message) {
+  let text;
+  try {
+    if (!state.picture) throw new Error('The picture is not ready yet. Try again.');
+    text = (await deliver('audible-logbook.png', state.picture, 'image/png')) ? message : 'Cancelled.';
+    if (text === message) await celebrated();
+  } catch (e) {
+    text = e.message;
+  }
+  // Without drawing again: the line that was typed in stays.
+  if (!$('message')) return;
+  $('message').textContent = text;
+  $('message').hidden = false;
+  $('main').scrollTop = 0;
 }
 
 // ---- filling in ----
@@ -340,6 +386,13 @@ const actions = {
   back() {
     location.hash = 'logbook';
   },
+  sendPicture: () => deliverPicture(sendFile, 'Shared.'),
+  savePicture: () => deliverPicture(saveFile, 'Saved. You can find it in your downloads.'),
+  async cheered() {
+    await celebrated();
+    await draw();
+  },
+  goBack: () => history.back(),
   leaveForm(button) {
     const { id } = button.form.dataset;
     leaveTo(id ? `jump-${id}` : 'logbook');
@@ -453,6 +506,9 @@ function listen() {
   });
   $('main').addEventListener('change', (event) => {
     if (event.target.dataset.thing) rename(event.target);
+  });
+  $('main').addEventListener('input', (event) => {
+    if (event.target.id === 'extra') paint();
   });
   $('main').addEventListener('scroll', () => {
     if (shown === 'logbook') listScroll = $('main').scrollTop;
