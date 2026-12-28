@@ -6,11 +6,23 @@ export const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}
 export const esc = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 /** Date and time of an exit, in the time zone of the jump itself. Null if unknown. */
-export function when({ utc, offsetMinutes }, nowUtc = Date.now() / 1000) {
+export function when({ utc, offsetMinutes, dayOnly }, nowUtc = Date.now() / 1000) {
   if (utc === null) return null;
   const local = new Date((utc + offsetMinutes * 60) * 1000);
   const thisYear = local.getUTCFullYear() === new Date(nowUtc * 1000).getUTCFullYear();
   return local.toLocaleString('en-GB', {
-    day: 'numeric', month: 'short', ...(thisYear ? {} : { year: 'numeric' }), hour: '2-digit', minute: '2-digit', timeZone: 'UTC',
+    day: 'numeric', month: 'short', ...(thisYear ? {} : { year: 'numeric' }), ...(dayOnly ? {} : { hour: '2-digit', minute: '2-digit' }), timeZone: 'UTC',
   });
+}
+
+const WINDS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
+
+export function weatherText({ wind, gusts, direction, temperature, clouds }) {
+  const from = direction === null ? '' : ` from the ${WINDS[Math.round(direction / 45) % 8]}`;
+  return [
+    wind !== null && `Wind ${wind} km/h${from}`,
+    gusts !== null && `gusts ${gusts} km/h`,
+    temperature !== null && `${temperature} °C`,
+    clouds !== null && `clouds ${clouds}%`,
+  ].filter(Boolean).join(', ');
 }

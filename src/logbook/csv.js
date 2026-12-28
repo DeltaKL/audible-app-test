@@ -4,6 +4,7 @@
 // "1.5" as a date and puts everything in one column when it finds commas.
 
 import { metresToFeet } from '../heights.js';
+import { NAMES } from './details.js';
 
 const cell = (value) => {
   let text = String(value ?? '');
@@ -13,24 +14,31 @@ const cell = (value) => {
 
 const two = (n) => String(n).padStart(2, '0');
 
-function dateAndTime({ utc, offsetMinutes }) {
+function dateAndTime({ utc, offsetMinutes, dayOnly }) {
   if (utc === null) return ['', ''];
   const d = new Date((utc + offsetMinutes * 60) * 1000);
-  return [`${d.getUTCFullYear()}-${two(d.getUTCMonth() + 1)}-${two(d.getUTCDate())}`, `${two(d.getUTCHours())}:${two(d.getUTCMinutes())}`];
+  return [`${d.getUTCFullYear()}-${two(d.getUTCMonth() + 1)}-${two(d.getUTCDate())}`, dayOnly ? '' : `${two(d.getUTCHours())}:${two(d.getUTCMinutes())}`];
 }
 
-/** One line per jump, oldest first. `jumps` comes from Logbook.list(). Unit is 'ft' or 'm'. */
+const SOURCE = { audible: 'audible', calculated: 'calculated', owner: 'you', ask: 'date needed' };
+
+/** One line per jump, oldest first. `jumps` comes from lookAt(). Unit is 'ft' or 'm'. */
 export function writeCsv(jumps, unit) {
-  const height = (m) => (unit === 'ft' ? metresToFeet(m) : m);
-  const kmh = (ms) => Math.round(ms * 3.6);
+  const some = (value, work) => (value === null || value === undefined ? '' : work(value));
+  const height = (m) => some(m, (v) => (unit === 'ft' ? metresToFeet(v) : v));
+  const kmh = (ms) => some(ms, (v) => Math.round(v * 3.6));
   const head = [
-    'Number on the audible', 'Date', 'Time', 'Time comes from', 'Preset', `Exit (${unit})`, `Opening (${unit})`, 'Freefall (s)',
-    'Average speed (km/h)', 'Top speed (km/h)', 'Canopy (s)', 'Altitudes that sounded', 'Last warning (s)',
+    'Jump number', 'Date', 'Time', 'Time comes from', ...Object.values(NAMES), `Exit (${unit})`, `Opening (${unit})`, 'Freefall (s)',
+    'Average speed (km/h)', 'Top speed (km/h)', 'Canopy (s)', 'Wind (km/h)', 'Gusts (km/h)', 'Wind from (degrees)', 'Temperature (°C)', 'Clouds (%)',
+    'Note', 'Still a guess', 'Corrected by you', 'Number on the audible', 'Preset', 'Altitudes that sounded', 'Last warning (s)',
   ];
-  const lines = jumps.toReversed().map(({ jumpId, summary: s, exit }) => [
-    jumpId, ...dateAndTime(exit), { audible: 'audible', calculated: 'calculated', ask: 'date needed' }[exit.source], s.preset,
-    height(s.exitHeight), height(s.openingHeight), Math.round(s.freefallSeconds), kmh(s.averageSpeed), kmh(s.topSpeed), s.canopySeconds,
-    s.freefallAlarms.map((i) => i + 1).join(' and '), Math.ceil(s.lastWarningSeconds),
+  const corrected = { exitHeight: 'Exit', openingHeight: 'Opening', freefallSeconds: 'Freefall' };
+  const lines = jumps.toReversed().map(({ number, jumpId, summary: s, exit, facts: f, measured, shown, weather: w, note }) => [
+    number, ...dateAndTime(exit), SOURCE[exit.source], ...Object.keys(NAMES).map((k) => shown[k].text),
+    height(f.exitHeight), height(f.openingHeight), some(f.freefallSeconds, Math.round), kmh(f.averageSpeed), kmh(f.topSpeed), f.canopySeconds,
+    w?.wind, w?.gusts, w?.direction, w?.temperature, w?.clouds,
+    note, Object.keys(NAMES).filter((k) => shown[k].guess).map((k) => NAMES[k]).join(', '), Object.keys(measured).map((k) => corrected[k]).join(', '),
+    jumpId, s?.preset, s?.freefallAlarms.map((i) => i + 1).join(' and '), some(s?.lastWarningSeconds, Math.ceil),
   ]);
   // The first character tells Excel that this is UTF-8.
   return `\ufeff${[head, ...lines].map((line) => line.map(cell).join(';')).join('\r\n')}\r\n`;

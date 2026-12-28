@@ -5,10 +5,12 @@
 
 import { crc32 } from '../audible/crc32.js';
 import { readCurve, readSummary, settingsProblems } from '../audible/messages.js';
-import { jumpKey } from './store.js';
+import { KINDS, TYPES } from './details.js';
+import { LONGEST } from './form.js';
+import { NO_DETAILS, jumpKey } from './store.js';
 
 const FORMAT = 'audible-logbook-backup';
-const VERSION = 1;
+const VERSION = 2; // 2 added details and things
 
 // Bytes are written as { "$bytes": "base64" }.
 const toBase64 = (bytes) => {
@@ -44,7 +46,12 @@ export function readBackup(text, kind) {
   }
   try {
     const content = JSON.parse(JSON.stringify(file.content), unpack);
+    if (file.version < 2) {
+      content.things = [];
+      content.jumps = content.jumps.map((j) => ({ ...j, ...NO_DETAILS }));
+    }
     content.jumps = content.jumps.map(checkedJump);
+    content.things.forEach(checkThing);
     content.devices.forEach(checkDevice);
     content.settings.forEach(checkSettings);
     if (typeof content.owner.id !== 'string' || !isTime(content.owner.createdAt)) throw new Error('owner');
@@ -59,18 +66,56 @@ export function readBackup(text, kind) {
 const isTime = (x) => Number.isFinite(x) && x >= 0;
 const isDevice = (id) => typeof id === 'string' && /^[0-9a-f]{16}$/.test(id);
 
+const isId = (id) => typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id);
+const isWhole = (x, from, to) => Number.isInteger(x) && x >= from && x <= to;
+const isPosition = (p) => Math.abs(p?.lat) <= 90 && Math.abs(p?.lon) <= 180;
+const isText = (x, longest) => typeof x === 'string' && x.length <= longest;
+
+const DETAILS = {
+  number: (v) => isWhole(v, 1, 99999),
+  exit: (v) => Number.isInteger(v.utc) && isWhole(v.offsetMinutes, -900, 900) && typeof v.dayOnly === 'boolean',
+  place: isId,
+  aircraft: isId,
+  gear: isId,
+  people: (v) => Array.isArray(v) && v.every(isId),
+  type: (v) => TYPES.includes(v),
+  exitHeight: (v) => isWhole(v, 1, 12000),
+  openingHeight: (v) => isWhole(v, 1, 12000),
+  freefallSeconds: (v) => isWhole(v, 0, 600),
+  note: (v) => isText(v, LONGEST.note),
+  weather: (v) =>
+    isPosition(v) && Number.isInteger(v.hour) &&
+    ['wind', 'gusts', 'direction', 'temperature', 'clouds'].every((k) => v[k] === null || Number.isInteger(v[k])),
+};
+
 function checkedJump(j) {
-  const summary = readSummary(j.raw); // the audible's own bytes, with their check number
+  const byHand = j.deviceId === null;
+  const summary = byHand ? null : readSummary(j.raw); // the audible's own bytes, with their check number
   const { utc, offsetMinutes, source } = j.exit;
   const good =
-    isDevice(j.deviceId) && j.jumpId === summary.id && j.id === jumpKey(j.deviceId, j.jumpId) &&
+    (byHand
+      ? isId(j.id) && j.jumpId === null && j.raw === null && source === 'ask' && j.curveState === 'none' && j.details.exit?.value
+      : isDevice(j.deviceId) && j.jumpId === summary.id && j.id === jumpKey(j.deviceId, j.jumpId)) &&
     ['audible', 'calculated', 'ask'].includes(source) &&
     (source === 'ask' ? utc === null : Number.isInteger(utc) && Number.isInteger(offsetMinutes)) &&
     ['wanted', 'whole', 'none'].includes(j.curveState) && j.curve instanceof Uint8Array &&
-    isTime(j.createdAt) && isTime(j.changedAt) && (j.deletedAt === null || isTime(j.deletedAt)) && j.visibleTo === 'me';
-  if (!good) throw new Error(`jump ${Number(j.jumpId)}`);
+    isTime(j.createdAt) && isTime(j.changedAt) && (j.deletedAt === null || isTime(j.deletedAt)) && j.visibleTo === 'me' &&
+    (j.seenNear === null || isPosition(j.seenNear)) &&
+    Object.entries(j.details).every(
+      ([key, d]) => Object.hasOwn(DETAILS, key) && isTime(d.changedAt) && isText(d.source, 100) && (d.value === null || DETAILS[key](d.value)),
+    );
+  if (!good) throw new Error(byHand ? 'a jump added by hand' : `jump ${Number(j.jumpId)}`);
   if (j.curveState === 'whole') readCurve(j.curve);
   return { ...j, summary };
+}
+
+function checkThing(t) {
+  const good =
+    isId(t.id) && Object.hasOwn(KINDS, t.kind) && isText(t.name, LONGEST.name) && t.name.trim() && t.visibleTo === 'me' &&
+    isTime(t.createdAt) && isTime(t.changedAt) && (t.deletedAt === null || isTime(t.deletedAt)) &&
+    (t.kind !== 'place' || t.position === null || isPosition(t.position)) &&
+    (t.kind !== 'person' || t.ownerId === null);
+  if (!good) throw new Error('a drop zone, person, aircraft or gear');
 }
 
 function checkDevice(d) {

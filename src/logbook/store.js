@@ -1,9 +1,10 @@
 // The logbook on the phone, in the browser's own database (IndexedDB).
 // What is stored and why: docs/logbook-data.md.
 
+import { newestFirst } from './details.js';
 import { makeOwner } from './owner.js';
 
-const VERSION = 1;
+const VERSION = 2; // 2: drop zones, people, aircraft and gear, and details per jump
 
 export const REAL = 'audible-logbook';
 export const PRACTICE = 'audible-practice'; // made-up jumps never mix with real ones
@@ -17,12 +18,22 @@ const done = (request) =>
 function open(name) {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(name, VERSION);
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = ({ oldVersion }) => {
       const db = request.result;
-      db.createObjectStore('jumps', { keyPath: 'id' }).createIndex('device', 'deviceId');
-      db.createObjectStore('devices', { keyPath: 'id' });
-      db.createObjectStore('settings', { keyPath: ['deviceId', 'number'] });
-      db.createObjectStore('meta');
+      if (oldVersion < 1) {
+        db.createObjectStore('jumps', { keyPath: 'id' }).createIndex('device', 'deviceId');
+        db.createObjectStore('devices', { keyPath: 'id' });
+        db.createObjectStore('settings', { keyPath: ['deviceId', 'number'] });
+        db.createObjectStore('meta');
+      }
+      if (oldVersion < 2) {
+        db.createObjectStore('things', { keyPath: 'id' });
+        request.transaction.objectStore('jumps').openCursor().onsuccess = ({ target: { result: cursor } }) => {
+          if (!cursor) return;
+          cursor.update({ ...cursor.value, ...NO_DETAILS });
+          cursor.continue();
+        };
+      }
     };
     request.onsuccess = () => {
       // Another window wants a newer version: let go, or it waits for ever.
@@ -34,7 +45,20 @@ function open(name) {
   });
 }
 
+/** What a jump has before the owner fills in anything. */
+export const NO_DETAILS = { details: {}, seenNear: null };
+
 export const jumpKey = (deviceId, jumpId) => `${deviceId}-${jumpId}`;
+
+/** A jump without the audible. Its date and heights are details. */
+export function handJump(now = Date.now()) {
+  return {
+    id: crypto.randomUUID(), deviceId: null, jumpId: null, summary: null, raw: null,
+    exit: { utc: null, offsetMinutes: null, source: 'ask' },
+    curve: new Uint8Array(), curveState: 'none', ...NO_DETAILS,
+    visibleTo: 'me', createdAt: now, changedAt: now, deletedAt: null,
+  };
+}
 
 export class Logbook {
   #db;
@@ -121,6 +145,7 @@ export class Logbook {
       exit, // { utc, offsetMinutes, source }
       curve: new Uint8Array(),
       curveState: summary.curveLength ? 'wanted' : 'none',
+      ...NO_DETAILS,
       visibleTo: 'me',
       createdAt: now,
       changedAt: now,
@@ -182,16 +207,65 @@ export class Logbook {
     return jump?.deletedAt === null ? jump : undefined;
   }
 
+  /** All jumps, also deleted ones, and all things: for lookAt() in details.js. */
+  async whole() {
+    const tx = this.#db.transaction(['jumps', 'things']);
+    const [jumps, things] = await Promise.all(['jumps', 'things'].map((name) => done(tx.objectStore(name).getAll())));
+    return { jumps, things };
+  }
+
+  // ---- what the owner fills in ----
+
+  /** Saves details, and the things they point to. Without a stored jump `fresh` is added. */
+  saveDetails(id, details, things = [], fresh = null) {
+    return this.#changeAll(['jumps', 'things'], async (at) => {
+      const jump = (await done(at('jumps').get(id))) ?? fresh;
+      if (!jump) throw new Error('This jump is no longer in the logbook.');
+      for (const thing of things) at('things').put(thing);
+      if (fresh || Object.keys(details).length) {
+        at('jumps').put({ ...jump, details: { ...jump.details, ...details }, changedAt: Date.now() });
+      }
+    });
+  }
+
+  /** Leaves a marker, so the jump does not come back with a fetch or an old backup. */
+  setDeleted(id, deleted) {
+    return this.#change('jumps', async (jumps) => {
+      const now = Date.now();
+      jumps.put({ ...(await done(jumps.get(id))), deletedAt: deleted ? now : null, changedAt: now });
+    });
+  }
+
+  saveThing(thing) {
+    return this.#change('things', async (things) => void things.put({ ...thing, changedAt: Date.now() }));
+  }
+
+  // These two come by themselves, so they do not count as a change that needs a new backup.
+
+  saveSeenNear(ids, seenNear) {
+    return this.#change('jumps', async (jumps) => {
+      for (const id of ids) jumps.put({ ...(await done(jumps.get(id))), seenNear });
+    });
+  }
+
+  saveWeather(id, value) {
+    return this.#change('jumps', async (jumps) => {
+      const jump = await done(jumps.get(id));
+      const weather = { value, source: 'Open-Meteo', changedAt: Date.now() };
+      if (jump) jumps.put({ ...jump, details: { ...jump.details, weather } });
+    });
+  }
+
   // ---- backup ----
 
   /** Everything that belongs in a backup, as it is at one moment. */
   async everything() {
-    const tx = this.#db.transaction(['jumps', 'devices', 'settings', 'meta']);
+    const tx = this.#db.transaction(['jumps', 'devices', 'settings', 'things', 'meta']);
     const all = (name) => done(tx.objectStore(name).getAll());
-    const [jumps, devices, settings, owner] = await Promise.all([
-      all('jumps'), all('devices'), all('settings'), done(tx.objectStore('meta').get('owner')),
+    const [jumps, devices, settings, things, owner] = await Promise.all([
+      all('jumps'), all('devices'), all('settings'), all('things'), done(tx.objectStore('meta').get('owner')),
     ]);
-    return { owner, jumps, devices, settings };
+    return { owner, jumps, devices, settings, things };
   }
 
   /**
@@ -199,8 +273,8 @@ export class Logbook {
    * same jump the last changed one stays, also if that one is deleted.
    * Returns the number of jumps added, and whether the logbook was empty.
    */
-  restore({ owner, jumps, devices, settings }) {
-    return this.#changeAll(['jumps', 'devices', 'settings', 'meta'], async (at) => {
+  restore({ owner, jumps, devices, settings, things }) {
+    return this.#changeAll(['jumps', 'devices', 'settings', 'things', 'meta'], async (at) => {
       const wasEmpty = (await done(at('jumps').count())) === 0;
       let added = 0;
       for (const theirs of jumps) {
@@ -216,6 +290,10 @@ export class Logbook {
       }
       for (const theirs of settings) {
         if (!(await done(at('settings').get([theirs.deviceId, theirs.number])))) at('settings').put(theirs);
+      }
+      for (const theirs of things) {
+        const ours = await done(at('things').get(theirs.id));
+        if (!ours || theirs.changedAt > ours.changedAt) at('things').put(theirs);
       }
       // A new phone starts with a new owner. The first one counts.
       const ours = await done(at('meta').get('owner'));
@@ -237,23 +315,17 @@ export class Logbook {
   }
 }
 
-/** The newest of two copies of a jump. A whole curve is never lost. */
+/**
+ * The newest of two copies of a jump. Of every detail the newest stays too,
+ * and a whole curve is never lost.
+ */
 function newestCopy(a, b) {
   const [newest, other] = b.changedAt > a.changedAt ? [b, a] : [a, b];
-  if (newest.curveState === 'whole' || other.curveState !== 'whole') return newest;
-  return { ...newest, curve: other.curve, curveState: 'whole' };
-}
-
-/**
- * Newest first. A jump without a date takes its place from the number the
- * audible gave it: right after the jump before it.
- */
-export function newestFirst(jumps) {
-  const place = new Map();
-  const last = new Map();
-  for (const j of jumps.toSorted((a, b) => a.jumpId - b.jumpId)) {
-    if (j.exit.utc !== null) last.set(j.deviceId, j.exit.utc);
-    place.set(j, last.get(j.deviceId) ?? 0);
+  const details = { ...newest.details };
+  for (const [key, theirs] of Object.entries(other.details)) {
+    if (!details[key] || theirs.changedAt > details[key].changedAt) details[key] = theirs;
   }
-  return jumps.toSorted((a, b) => place.get(b) - place.get(a) || b.jumpId - a.jumpId);
+  const both = { ...newest, details, seenNear: newest.seenNear ?? other.seenNear };
+  if (newest.curveState === 'whole' || other.curveState !== 'whole') return both;
+  return { ...both, curve: other.curve, curveState: 'whole' };
 }
