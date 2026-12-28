@@ -154,7 +154,7 @@ function describe({ added, curves, missing, damaged, restartedCount }) {
   const lines = [added.length ? `${count(added.length, 'jump')} added.` : curves ? 'The missing curves arrived.' : 'No new jumps.'];
   if (missing) {
     const [from, to] = missing;
-    lines.push(`${from === to ? `Jump ${from} is` : `Jumps ${from} to ${to} are`} missing: the audible no longer has ${from === to ? 'it' : 'them'}.`);
+    lines.push(`Jumps may be missing: the audible no longer has ${from === to ? `number ${from}` : `numbers ${from} to ${to}`}.`);
   }
   if (damaged.length) lines.push(`Jump ${damaged.join(', ')} arrived damaged. Fetch again to retry.`);
   if (restartedCount) lines.push('The audible has fewer jumps than your logbook. Yours are kept.');

@@ -39,9 +39,14 @@ function starterSettings() {
 
 function curveBytes(jump) {
   if (jump.curveGone) return new Uint8Array();
+  // A hole: seconds after exit, from and to, where no heights were saved.
+  const [from, to] = jump.hole ?? [];
+  const falls = jump.hole
+    ? [{ start: 0, step: 250, heights: jump.fall.slice(0, from * 4) }, { start: to * 1000, step: 250, heights: jump.fall.slice(to * 4) }]
+    : [{ start: 0, step: 250, heights: jump.fall }];
   const blocks = [
     { start: -(jump.climb.length - 1) * 1000, step: 1000, heights: jump.climb.slice(0, -1) },
-    { start: 0, step: 250, heights: jump.fall },
+    ...falls,
   ];
   const out = new Uint8Array(blocks.reduce((n, b) => n + 8 + b.heights.length * 2, 0));
   const v = new DataView(out.buffer);
@@ -87,6 +92,17 @@ function summaryBytes(jump, curveLength, settingsNumber) {
   return b;
 }
 
+/** Correct UTF-8 without control characters, filled up with zeros. */
+function nameIsGood(b) {
+  const end = b.findLastIndex((x) => x !== 0) + 1;
+  try {
+    const name = decodeURIComponent([...b.subarray(0, end)].map((x) => `%${x.toString(16).padStart(2, '0')}`).join(''));
+    return ![...name].some((c) => c < ' ' || (c >= '\x7f' && c <= '\x9f'));
+  } catch {
+    return false;
+  }
+}
+
 /** The checks of step 3 of "Changing the settings". True if the set is good. */
 function setIsGood(parts) {
   const general = parts[0];
@@ -94,13 +110,15 @@ function setIsGood(parts) {
   const count = general[0];
   if (count < 1 || count > 8 || parts.length !== count + 1) return false;
   if (general[1] < 1 || general[1] > count) return false;
+  const difference = new DataView(general.buffer, general.byteOffset, 8).getInt16(2, true);
+  if (difference < -1000 || difference > 1000) return false;
   if (general[4] > 1 || general[5] || general[6] || general[7]) return false;
 
   for (let p = 1; p <= count; p++) {
     const b = parts[p];
     if (b?.length !== 48) return false;
     const v = new DataView(b.buffer, b.byteOffset, 48);
-    if (b[16] > 8 || b[17] > 4 || b[18] > 3 || b[19] !== 0) return false;
+    if (b[16] > 8 || b[17] > 4 || b[18] > 1 || b[19] !== 0) return false;
     let above = 6001;
     for (let i = 0; i < 8; i++) {
       const h = v.getUint16(20 + i * 2, true);
@@ -109,8 +127,10 @@ function setIsGood(parts) {
       above = h;
     }
     const last = v.getUint16(36, true);
-    if (last === 0 && !(b[18] & 2)) return false;
-    if (last !== 0 && (last < 300 || last >= above)) return false;
+    if (last < 300 || last >= above) return false; // never off
+    const climb = v.getUint16(38, true);
+    if (climb !== 0 && (climb < 100 || climb > 6000)) return false;
+    if (!nameIsGood(b.subarray(0, 16))) return false;
     above = 1501;
     for (let i = 0; i < 4; i++) {
       const h = v.getUint16(40 + i * 2, true);
@@ -174,9 +194,9 @@ export class MadeUpAudible {
 
   // ---- what happens to the audible ----
 
-  /** Adds jumps as if they were made just now. */
-  addJump(jump) {
-    const id = (this.jumps.at(-1)?.id ?? 0) + 1;
+  /** Adds a jump as if it was made just now. `skip` numbers are left out, as after a ride down with the plane. */
+  addJump(jump, skip = 0) {
+    const id = (this.jumps.at(-1)?.id ?? 0) + 1 + skip;
     const secondsToExit = this.nowUtc() - this.switchedOnAt - 600;
     const utc = this.clockShift === null ? 0 : this.nowUtc() - 600 + this.clockShift;
     this.jumps.push(this.#record({ ...jump, id, switchOn: this.switchOn, secondsToExit, utc }));

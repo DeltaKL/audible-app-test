@@ -27,6 +27,8 @@ const TRIES = 3;
  * breaks; call it again on a new connection and it goes on from there.
  *
  * Returns { added, curves, missing: [from, to] | null, damaged: [ids], restartedCount }.
+ * `missing`: the audible has nothing from these numbers any more. Some may never
+ * have been a jump.
  */
 export async function sync(client, store, { now = Date.now, onProgress = () => {} } = {}) {
   const hello = await client.hello();
@@ -46,8 +48,12 @@ export async function sync(client, store, { now = Date.now, onProgress = () => {
     await store.setStoredUpTo(device, upTo);
   }
 
+  // The audible can leave out numbers, for example after a ride down with the
+  // plane. So a gap is no mistake, but it is asked for once more to be sure.
   let next = upTo + 1;
   let tries = 0;
+  let sure = 0; // the audible said twice that this is the first jump from `next`
+  let damagedAt = null;
   while (next <= hello.newestJump) {
     const records = [];
     let broken = null;
@@ -56,34 +62,43 @@ export async function sync(client, store, { now = Date.now, onProgress = () => {
     } catch (e) {
       broken = e; // first store what did arrive
     }
-    let bad = records.length === 0;
+    let bad = false;
     for (const raw of records) {
       let summary;
       try {
         summary = readSummary(raw);
-        if (summary.id !== next) throw new Error('Not the jump that was asked for');
+        if (summary.id < next || summary.id > hello.newestJump) throw new Error('Not a jump that was asked for');
       } catch {
         bad = true;
         break;
       }
+      const { id } = summary;
+      if (id > next && id !== sure) {
+        sure = id;
+        break;
+      }
+      if (damagedAt !== null) report.damaged.push(damagedAt);
+      damagedAt = null;
       const added = await store.addJump(device, { summary, raw, exit: exitTime(summary, hello, helloAt) });
-      if (added) report.added.push(next);
-      if (upTo === next - 1) {
-        upTo = next;
+      if (added) report.added.push(id);
+      if (!report.damaged.length) {
+        upTo = id;
         await store.setStoredUpTo(device, upTo);
       }
-      onProgress({ jump: next, of: hello.newestJump });
-      next++;
+      onProgress({ jump: id, of: hello.newestJump });
+      next = id + 1;
       tries = 0;
     }
     if (broken) throw broken;
-    if (bad && ++tries >= TRIES) {
-      // Go on with the others. The gap stays, so the next sync asks again.
-      report.damaged.push(next);
+    if (!records.length && ++tries >= TRIES) break; // the audible has nothing more
+    if (bad && (damagedAt !== null || ++tries >= TRIES)) {
+      // Go on with the others. The next sync asks again from here. The number of
+      // a damaged jump is not certain, so step until a good one arrives.
+      damagedAt = next;
       next++;
-      tries = 0;
     }
   }
+  if (damagedAt !== null) report.damaged.push(damagedAt);
 
   for (const jump of await store.jumps(device)) {
     if (!jump.deletedAt && jump.curveState === 'wanted' && (await fetchCurve(client, store, device, jump))) report.curves++;

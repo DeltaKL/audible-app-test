@@ -72,30 +72,16 @@ export function landedJustNow(jump, now) {
 
 /**
  * The owner's own jump numbers. The owner types one, the others count on from
- * it in both directions. Jumps that the audible had and the app never got are
- * counted, jumps that the owner deleted are not.
+ * it in both directions. The numbers of the audible do not help here: it can
+ * leave some out without a jump.
  */
-function giveNumbers(oldestFirst) {
-  const steps = [];
-  const audibles = new Map(); // of each: its last jump id, and jumps typed in since
-  const kept = [];
-  let extra = 0;
-  for (const j of oldestFirst) {
-    const seen = audibles.get(j.deviceId);
-    if (j.deviceId && seen) extra += Math.max(0, j.jumpId - seen.id - 1 - seen.typed);
-    if (j.deviceId) audibles.set(j.deviceId, { id: j.jumpId, typed: 0 });
-    if (j.deletedAt !== null) continue;
-    if (!j.deviceId) for (const a of audibles.values()) a.typed++;
-    steps.push(1 + extra);
-    extra = 0;
-    kept.push(j);
-  }
+function giveNumbers(kept) {
   const typed = kept.map((j) => j.details?.number?.value ?? null);
   const numbers = [...typed];
   const first = typed.findIndex((n) => n !== null);
-  if (first < 0 && kept.length) numbers[0] = kept[0].jumpId ?? 1;
-  for (let i = first - 1; i >= 0; i--) numbers[i] = numbers[i + 1] - steps[i + 1];
-  for (let i = 1; i < kept.length; i++) numbers[i] ??= numbers[i - 1] + steps[i];
+  if (first < 0 && kept.length) numbers[0] = 1;
+  for (let i = first - 1; i >= 0; i--) numbers[i] = numbers[i + 1] - 1;
+  for (let i = 1; i < kept.length; i++) numbers[i] ??= numbers[i - 1] + 1;
   return new Map(
     kept.map((j, i) => [j, { number: numbers[i] > 0 ? numbers[i] : null, numberTyped: typed[i] !== null, numberOdd: i > 0 && numbers[i] <= numbers[i - 1] }]),
   );
@@ -120,9 +106,8 @@ const most = (counts) => [...(counts ?? [])].sort((a, b) => b[1] - a[1])[0]?.[0]
  *   note, weather
  */
 export function lookAt({ jumps, things }) {
-  const oldestFirst = newestFirst(jumps).reverse();
-  const numbers = giveNumbers(oldestFirst);
-  const kept = oldestFirst.filter((j) => j.deletedAt === null);
+  const kept = newestFirst(jumps.filter((j) => j.deletedAt === null)).reverse();
+  const numbers = giveNumbers(kept);
   const thing = new Map(things.filter((t) => !t.deletedAt).map((t) => [t.id, t]));
   const confirmed = (j, key) => {
     const value = j.details?.[key]?.value;

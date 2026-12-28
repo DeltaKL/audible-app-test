@@ -171,20 +171,26 @@ export function readSummary(bytes) {
   };
 }
 
-/** Turns curve bytes into points: { t: seconds after exit, h: metres }. */
+/**
+ * Turns curve bytes into points: { t: seconds after exit, h: metres }. A point
+ * with `gap` comes after a hole, where no heights were saved.
+ */
 export function readCurve(bytes) {
   const v = viewOf(bytes);
   const points = [];
   let at = 0;
+  let lastStep = 0;
   while (at < bytes.length) {
     if (at + 8 > bytes.length) throw new Error('Curve stops inside a block');
     const start = v.getInt32(at, true);
     const step = v.getUint16(at + 4, true);
     const count = v.getUint16(at + 6, true);
     at += 8;
+    const gap = count > 0 && points.length > 0 && start / 1000 - points.at(-1).t > (Math.max(step, lastStep) / 1000) * 1.5;
+    if (count > 0) lastStep = step;
     if (at + count * 2 > bytes.length) throw new Error('Curve stops inside a block');
     for (let i = 0; i < count; i++, at += 2) {
-      points.push({ t: (start + i * step) / 1000, h: v.getInt16(at, true) / 4 });
+      points.push({ t: (start + i * step) / 1000, h: v.getInt16(at, true) / 4, ...(gap && i === 0 ? { gap } : {}) });
     }
   }
   return points;
@@ -212,7 +218,6 @@ export function readProfile(bytes) {
   return {
     nameBytes: Array.from(bytes.slice(0, 16)), // never shown by the audible, sent back as it came
     slowFall: !!(bytes[18] & 1),
-    noLastWarning: !!(bytes[18] & 2),
     alarms: heights(20, Math.min(bytes[16], 8)), // 0 = that altitude is off
     lastWarning: v.getUint16(36, true),
     climbBeep: v.getUint16(38, true),
@@ -224,13 +229,24 @@ export function writeProfile(p) {
   const heights = (list, n) => Array.from({ length: n }, (_, i) => ['u16', list[i] ?? 0]);
   return joinBytes(
     p.nameBytes,
-    [p.alarms.length, p.canopy.length, (p.slowFall ? 1 : 0) | (p.noLastWarning ? 2 : 0), 0],
+    [p.alarms.length, p.canopy.length, p.slowFall ? 1 : 0, 0],
     pack(...heights(p.alarms, 8), ['u16', p.lastWarning], ['u16', p.climbBeep], ...heights(p.canopy, 4)),
   );
 }
 
 /** The parts of a whole set, in the order they are sent and checked. */
 export const settingsParts = (set) => [writeGeneral(set.general), ...set.profiles.map(writeProfile)];
+
+/** Correct UTF-8 without control characters, filled up with zeros. */
+function goodName(bytes) {
+  if (bytes.length !== 16) return false;
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(bytes)).replace(/\0+$/, '');
+    return !/\p{Cc}/u.test(text);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * What the audible would refuse, in plain words. An empty list is good.
@@ -247,21 +263,20 @@ export function settingsProblems(set) {
 
   const whole = (x, low, high) => Number.isInteger(x) && x >= low && x <= high;
   const down = (list) => list.every((x, i) => i === 0 || x < list[i - 1]);
-  if (!whole(general.landingDifference, -32768, 32767)) problems.push('The landing height difference is not possible.');
+  if (!whole(general.landingDifference, -1000, 1000)) problems.push('The landing area may lie at most 1000 m higher or lower.');
 
   profiles.forEach((p, i) => {
     const say = (text) => problems.push(`Preset ${i + 1}: ${text}`);
     const on = p.alarms.filter((h) => h !== 0);
-    if (p.nameBytes.length !== 16) say('the name must be 16 bytes.');
+    if (!goodName(p.nameBytes)) say('the name is not correct.');
     if (p.alarms.length > 8 || p.canopy.length > 4) say('there are too many heights.');
     if (!on.every((h) => whole(h, 300, 6000))) say('an altitude is outside 300 to 6000 m.');
     if (!down(on)) say('each altitude must be lower than the one before it.');
     if (!p.canopy.every((h) => whole(h, 30, 1500))) say('a canopy beep is outside 30 to 1500 m.');
     if (!down(p.canopy)) say('each canopy beep must be lower than the one before it.');
-    if (!whole(p.climbBeep, 0, 65535)) say('the climb beep is not possible.');
-    if (p.lastWarning === 0) {
-      if (!p.noLastWarning) say('the last warning is off, but not on purpose.');
-    } else {
+    if (!whole(p.climbBeep, 100, 6000) && p.climbBeep !== 0) say('the climb beep is outside 100 to 6000 m.');
+    if (p.lastWarning === 0) say('altitude 4, the last warning, cannot be switched off.');
+    else {
       if (!whole(p.lastWarning, 300, 6000)) say('the last warning is outside 300 to 6000 m.');
       if (on.some((h) => h <= p.lastWarning)) say('the last warning must be the lowest.');
     }

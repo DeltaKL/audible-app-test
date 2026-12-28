@@ -34,7 +34,8 @@ function curve(jump, { width, height, unit, settings }) {
   const s = jump.summary;
   const alarms = s.freefallAlarms.map((i) => profileOf(jump, settings)?.alarms[i]).filter(Boolean);
   const dots = alarmPoints(points, alarms, s.landingDifference, s.freefallSeconds + 1);
-  return curveSvg(points, { width, height, unit, dots });
+  const hole = height > 150 && points.some((p) => p.gap && p.t > 0);
+  return `${hole ? '<p>A part of the curve was not saved.</p>' : ''}${curveSvg(points, { width, height, unit, dots })}`;
 }
 
 export function welcome() {
