@@ -191,6 +191,13 @@ export class Logbook {
     return this.#updateDevice(hello.deviceId, { hello, seenAt });
   }
 
+  /** The owner's own name for a preset. Only in the app: the audible shows the number. */
+  async setLabel(deviceId, preset, text) {
+    const labels = { ...(await this.device(deviceId))?.labels, [preset]: text };
+    if (!text) delete labels[preset];
+    await this.#updateDevice(deviceId, { labels });
+  }
+
   /** Settings the audible reported. Kept by number, because jumps point to them. */
   async saveSettings(deviceId, { number, general, profiles }) {
     await this.#change('settings', async (settings) => void settings.put({ deviceId, number, general, profiles }));
@@ -286,7 +293,8 @@ export class Logbook {
         const ours = (await done(at('devices').get(theirs.id))) ?? theirs;
         const lastSeen = (theirs.seenAt ?? 0) > (ours.seenAt ?? 0) ? theirs : ours;
         // Together they hold every jump up to the highest of the two.
-        at('devices').put({ ...lastSeen, storedUpTo: Math.max(ours.storedUpTo, theirs.storedUpTo) });
+        const labels = ours.labels || theirs.labels ? { labels: { ...theirs.labels, ...ours.labels } } : {};
+        at('devices').put({ ...lastSeen, ...labels, storedUpTo: Math.max(ours.storedUpTo, theirs.storedUpTo) });
       }
       for (const theirs of settings) {
         if (!(await done(at('settings').get([theirs.deviceId, theirs.number])))) at('settings').put(theirs);

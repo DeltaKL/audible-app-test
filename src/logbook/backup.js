@@ -122,6 +122,7 @@ function checkDevice(d) {
   const h = d.hello;
   const good =
     isDevice(d.id) && Number.isInteger(d.storedUpTo) &&
+    Object.entries(d.labels ?? {}).every(([n, text]) => /^[1-8]$/.test(n) && isText(text, 30)) &&
     (!h || (isTime(d.seenAt) && h.deviceId === d.id && Number.isInteger(h.battery) && Number.isInteger(h.settingsNumber) && typeof h.program === 'string'));
   if (!good) throw new Error('audible');
 }

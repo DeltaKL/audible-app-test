@@ -7,7 +7,11 @@ import { lookUpWeather } from '../logbook/weather.js';
 import { locationAllowed, whereAmI } from './location.js';
 import { Client, LinkError } from '../audible/client.js';
 import { sync } from '../audible/sync.js';
-import { readSettings } from '../audible/settings.js';
+import { NoSettingsError, changeIsWaiting, offerSettings, readSettings } from '../audible/settings.js';
+import { joinBytes, sameBytes, settingsParts } from '../audible/messages.js';
+import { EMPTY, change, tidy, withDraft } from '../alarms.js';
+import { alarms as alarmsScreen, waitingSheet } from './alarms-screen.js';
+import { DrawnAudible } from './drawn.js';
 import * as screens from './screens.js';
 import { count } from './format.js';
 import { readBackup, writeBackup } from '../logbook/backup.js';
@@ -50,12 +54,15 @@ const state = {
   waiting: null, // a backup that was read and waits for a yes
   deleted: null, // id of the jump that was just deleted
   here: null, // position for the drop zone in the form
+  preset: null, // the one on the Alarms screen
+  alarmNote: '',
   picture: null, // the picture to share, ready before the tap: the share menu does not wait
   draft: null, // a new jump that is being typed in
 };
 const KIND = 'practice';
 let book;
 let audible;
+let drawn; // the made-up audible with its screen and buttons
 let listScroll = 0;
 let shown = '';
 
@@ -86,7 +93,7 @@ async function formJump(id) {
   return { ...all, jump: all.jumps.find((j) => j.id === (id || state.draft.id)) };
 }
 
-const isForm = (name) => /^(edit-|new$|number$|names$|share-)/.test(name);
+const isForm = (name) => /^(edit-|new$|number$|names$|share-|alarms$)/.test(name);
 
 async function html(name) {
   const { unit } = state;
@@ -97,6 +104,7 @@ async function html(name) {
     const settings = device && (await book.settings(device.id, device.hello.settingsNumber));
     return screens.audible({ ...state, device, settings });
   }
+  if (name === 'alarms') return alarmsScreen({ ...state, ...(await alarmState()), note: state.alarmNote, canPress: !!audible.waiting });
   if (name === 'new' || name.startsWith('edit-')) {
     const form = await formJump(name.slice(5));
     if (form.jump) return screens.edit({ ...form, unit, isNew: name === 'new' });
@@ -117,7 +125,7 @@ async function html(name) {
   }
   if (name.startsWith('jump-')) {
     const jump = all.jumps.find((j) => j.id === name.slice(5));
-    if (jump) return screens.jump({ jump, unit, width, settings: jump.summary && (await book.settings(jump.deviceId, jump.summary.settingsNumber)) });
+    if (jump) return screens.jump({ jump, unit, width, labels: (await book.device(jump.deviceId ?? ''))?.labels, settings: jump.summary && (await book.settings(jump.deviceId, jump.summary.settingsNumber)) });
   }
   return screens.logbook({ ...state, jumps: all.jumps, width, notBackedUp, celebrate });
 }
@@ -134,9 +142,9 @@ async function draw() {
   main.scrollTop = scroll;
   shown = name;
   if ($('picture')) await paint();
-  const tab = name === 'statistics' || name.startsWith('share-') ? 'statistics' : ['audible', 'backup', 'names'].includes(name) ? 'audible' : 'logbook';
+  const tab = name === 'alarms' ? 'alarms' : name === 'statistics' || name.startsWith('share-') ? 'statistics' : ['audible', 'backup', 'names'].includes(name) ? 'audible' : 'logbook';
   $('nav').hidden = !state.welcomed;
-  $('nav').innerHTML = [['logbook', 'Logbook'], ['statistics', 'Statistics'], ['audible', 'Audible']]
+  $('nav').innerHTML = [['logbook', 'Logbook'], ['statistics', 'Statistics'], ['alarms', 'Alarms'], ['audible', 'Audible']]
     .map(([id, text]) => `<a href="#${id}" ${id === tab ? 'aria-current="page"' : ''}>${text}</a>`).join('');
 }
 
@@ -206,10 +214,8 @@ async function fetchJumps() {
         say(`Fetching jump ${jump} of ${of}…`);
       },
     });
-    const settings = await readSettings(client);
-    await book.saveSettings(report.hello.deviceId, settings);
-    await book.saveContact({ ...report.hello, settingsNumber: settings.number }, Date.now());
-    say(describe(report));
+    const { problem } = await readAudible(client);
+    say([describe(report), problem].filter(Boolean).join(' '));
     rememberPlace(report.hello.deviceId, report.added).catch(() => {});
   } catch (e) {
     const kept = added ? ` ${count(added, 'jump')} arrived and ${added === 1 ? 'is' : 'are'} kept.` : '';
@@ -224,6 +230,137 @@ async function fetchJumps() {
     weather();
   }
 }
+
+// ---- alarm heights ----
+
+/** What the audible reported last, and what is being prepared for it. */
+async function alarmState() {
+  const device = await book.lastDevice();
+  const settings = device && (await book.settings(device.id, device.hello.settingsNumber));
+  const draft = settings ? tidy((await book.getMeta('alarm draft')) ?? EMPTY, settings) : EMPTY;
+  // A change that was sent, and of which the end is not known.
+  const offered = await book.getMeta('offered change');
+  return { device, settings, draft, preset: state.preset ?? settings?.general.inUse, offered: offered?.deviceId === device?.id ? offered : null };
+}
+
+const sameSet = (a, b) => sameBytes(joinBytes(...settingsParts(a)), joinBytes(...settingsParts(b)));
+
+/** Stores what the audible says is in use now. */
+async function keepSettings(hello, settings) {
+  await book.saveSettings(hello.deviceId, settings);
+  await book.saveContact({ ...hello, settingsNumber: settings.number }, Date.now());
+}
+
+/** Reads the heights in use, and finds out how an earlier change ended. */
+async function readAudible(client) {
+  const hello = await client.hello();
+  let settings;
+  try {
+    settings = await readSettings(client);
+  } catch (e) {
+    if (!(e instanceof NoSettingsError)) throw e;
+    await book.saveContact(hello, Date.now()); // number 0: the app knows no heights
+    return { problem: e.message };
+  }
+  await keepSettings(hello, settings);
+  const offered = await book.getMeta('offered change');
+  if (offered?.deviceId !== hello.deviceId) return {};
+  if (settings.number === offered.basedOn && (await changeIsWaiting(client))) {
+    return { ended: 'Your change still waits on the audible. Accept or refuse it there, and read the audible again.' };
+  }
+  await book.setMeta('offered change', null);
+  if (settings.number !== offered.basedOn && sameSet(settings, offered.set)) return { ended: 'Your change was accepted. The audible uses it now.' };
+  if (settings.number !== offered.basedOn) return { ended: 'The audible has other heights now than the ones you sent. Below is what it uses now.' };
+  return { ended: 'Your change was not accepted. The heights below are what the audible uses now. Your changes are still here, and not sent.' };
+}
+
+/** Connects, works, and always lets go of the audible again. */
+async function onAlarmsScreen(work) {
+  if (state.busy) return;
+  state.busy = true;
+  state.alarmNote = 'Talking to the audible…';
+  await draw();
+  let client;
+  try {
+    client = new Client(audible.connect());
+    state.alarmNote = (await work(client)) ?? '';
+  } catch (e) {
+    state.alarmNote = e.message;
+    if (e instanceof LinkError) {
+      state.alarmNote += (await alarmState()).offered ? ' The app does not know if your change was accepted. Read the audible to find out.' : ' Nothing was changed.';
+    }
+  } finally {
+    client?.close();
+    hideAudible();
+    await saveAudible(book, audible);
+    state.busy = false;
+    await draw();
+    $('main').scrollTop = 0;
+  }
+}
+
+const RESULT_TEXT = {
+  accepted: 'Accepted. The audible uses this now.',
+  refused: 'Refused on the audible. It keeps its old heights.',
+  'not accepted in time': 'Nobody accepted within 60 seconds. The audible keeps its old heights.',
+  'climb started': 'A climb started, so the change was thrown away. The audible keeps its old heights.',
+  'not saved': 'The audible did not save the change. The heights from before are still in use.',
+  'changed meanwhile': 'The heights were changed on the audible itself. Nothing was sent. Look at the heights below, and send your changes again if you still want them.',
+  'already waiting': 'An earlier change still waits on the audible. Accept or refuse that one first.',
+  'in the menu': 'Someone is in the menu of the audible. Go back to its main screen and send again.',
+};
+
+const sendChange = (choose) =>
+  onAlarmsScreen(async (client) => {
+    const { device, settings, draft, offered } = await alarmState();
+    if (offered) {
+      // First find out how the last one ended.
+      const { problem, ended } = await readAudible(client);
+      return problem ?? ended;
+    }
+    const set = withDraft(settings, choose(draft));
+    const hello = await client.hello();
+    if (hello.deviceId !== device.id) throw new Error('This is another audible. Read it first.');
+    // Stored first: also when the connection breaks, the app knows what to look for.
+    await book.setMeta('offered change', { deviceId: device.id, basedOn: settings.number, set });
+    let result;
+    let inUse;
+    try {
+      ({ result, inUse } = await offerSettings(client, set, settings.number, { onWaiting: showAudible }));
+    } catch (e) {
+      if (!(e instanceof LinkError)) await book.setMeta('offered change', null); // refused, so nothing waits
+      throw e;
+    }
+    await book.setMeta('offered change', null);
+    await keepSettings(hello, inUse);
+    return RESULT_TEXT[result];
+  });
+
+function showAudible() {
+  if (!audible.waiting) return;
+  drawn?.stop();
+  drawn = new DrawnAudible(audible, () => $('drawn') && ($('drawn').innerHTML = drawn.html()));
+  $('sheet').innerHTML = waitingSheet(drawn.html());
+  $('sheet').hidden = false;
+  $('sheet').querySelector('button')?.focus();
+}
+
+function hideAudible() {
+  drawn?.stop();
+  $('sheet').hidden = true;
+  $('sheet').innerHTML = '';
+}
+
+async function setDraft(work) {
+  const { settings, draft, preset } = await alarmState();
+  await book.setMeta('alarm draft', tidy(work(draft, settings, preset), settings));
+  state.alarmNote = '';
+  await draw();
+}
+
+// One tap after the other, also when they come fast.
+let taps = Promise.resolve();
+const inTurn = (work) => (taps = taps.then(work, work));
 
 // ---- milestones ----
 
@@ -301,6 +438,12 @@ async function rename(input) {
     await book.saveThing({ ...thing, name });
     state.message = `Saved: ${name}.`;
   }
+  await draw();
+}
+
+async function setLabel(input) {
+  const { device } = await alarmState();
+  await book.setLabel(device.id, input.dataset.label, cleanName(input.value).slice(0, 30));
   await draw();
 }
 
@@ -393,6 +536,23 @@ const actions = {
     await draw();
   },
   goBack: () => history.back(),
+  readAudible: () => onAlarmsScreen(async (client) => {
+    const { problem, ended } = await readAudible(client);
+    return problem ?? ended ?? 'These are the heights on the audible now.';
+  }),
+  sendAlarms: () => sendChange((draft) => draft),
+  async changeUnit() {
+    location.hash = 'alarms';
+    await sendChange(() => ({ ...EMPTY, unit: state.unit })); // only the unit, not the heights being prepared
+  },
+  usePreset: () => setDraft((draft, settings, preset) => ({ ...draft, inUse: preset })),
+  dropDraft: () => setDraft(() => EMPTY),
+  showAudible,
+  /** The audible goes on waiting, as after a lost connection. */
+  hideAudible() {
+    hideAudible();
+    if (state.busy) audible.hangUp();
+  },
   leaveForm(button) {
     const { id } = button.form.dataset;
     leaveTo(id ? `jump-${id}` : 'logbook');
@@ -469,6 +629,8 @@ const actions = {
     book = await Logbook.open(PRACTICE);
     audible = await loadAudible(book);
     state.deleted = null;
+    state.preset = null;
+    state.alarmNote = '';
     state.status = 'Practice starts over. Fetch the jumps from the made-up audible.';
     location.hash = 'logbook';
   },
@@ -480,12 +642,33 @@ function listen() {
     if (!button) return;
     const { do: action, unit, person } = button.dataset;
     if (person) return togglePerson(person);
+    const { alarm, what, preset } = button.dataset;
+    if (preset) {
+      state.preset = Number(preset);
+      return draw();
+    }
+    if (alarm && !state.busy) {
+      await inTurn(() => setDraft((draft, settings, shownPreset) => change(settings, draft, shownPreset, Number(alarm), what, state.unit)));
+      return $('main').querySelector(`[data-alarm="${alarm}"][data-what="${what}"]`)?.focus({ preventScroll: true });
+    }
     if (state.busy && action !== 'back' && !unit) return;
     if (unit) {
       state.unit = unit;
       choice.set('unit', unit);
       await draw();
     } else if (action) await actions[action](button);
+  });
+  $('sheet').addEventListener('click', (event) => {
+    const { key, do: action } = event.target.closest('button')?.dataset ?? {};
+    if (action) actions[action]();
+    if (!key) return;
+    drawn.press(key);
+    if (!audible.waiting && !state.busy) {
+      // Nobody listens: the app finds out when it reads the audible again.
+      hideAudible();
+      state.alarmNote = 'You answered on the audible. Read it to see what it uses now.';
+      saveAudible(book, audible).then(draw);
+    }
   });
   let saving = false;
   $('main').addEventListener('submit', async (event) => {
@@ -506,6 +689,7 @@ function listen() {
   });
   $('main').addEventListener('change', (event) => {
     if (event.target.dataset.thing) rename(event.target);
+    if (event.target.dataset.label) setLabel(event.target);
   });
   $('main').addEventListener('input', (event) => {
     if (event.target.id === 'extra') paint();
@@ -518,6 +702,7 @@ function listen() {
     state.waiting = null;
     state.here = null;
     state.draft = null;
+    if (screenName() !== 'alarms') state.alarmNote = '';
     draw();
   });
   let width = innerWidth;

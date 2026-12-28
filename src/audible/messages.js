@@ -35,7 +35,7 @@ export const STATUS = {
 };
 
 /** Results of a settings change, by number. */
-export const RESULTS = ['accepted', 'refused', 'not accepted in time', 'climb started', 'writing failed'];
+export const RESULTS = ['accepted', 'refused', 'not accepted in time', 'climb started', 'not saved'];
 
 export const SIZE = { hello: 40, summary: 64, general: 8, profile: 48 };
 

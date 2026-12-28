@@ -7,6 +7,9 @@ import { NAMES } from './details.js';
 
 const HOUR = 3600;
 
+/** Metres of freefall for a jump that is not in the logbook: from 4,000 to 1,100 m. */
+export const GUESSED_FALL = 2900;
+
 // Distances in km, straight lines. Sources: docs/decisions/006-statistics-and-milestones.md.
 const PLACES = [
   { id: 'everest', km: 8.849, what: 'down Mount Everest', line: 'Without climbing up first.', from: 'The top', to: 'Sea level' },
@@ -44,7 +47,9 @@ const fallOf = ({ facts: { exitHeight, openingHeight } }) => (exitHeight === nul
 
 /** `jumps` comes from lookAt(), newest first. */
 export function addUp(jumps) {
-  const total = { jumps: jumps.length, metres: 0, freefall: 0, canopy: 0, days: 0, withDistance: 0, withoutDistance: 0, withoutTime: 0 };
+  const total = { jumps: jumps.length, metres: 0, freefall: 0, canopy: 0, days: 0, withDistance: 0, withoutDistance: 0, withoutTime: 0, outside: 0 };
+  const numbered = jumps.some((j) => j.numberTyped);
+  const distance = () => total.metres + total.outside * GUESSED_FALL;
   const years = new Map();
   const days = new Set();
   const names = Object.fromEntries(Object.keys(NAMES).map((key) => [key, new Map()]));
@@ -53,7 +58,12 @@ export function addUp(jumps) {
   let before = null; // number of the jump before
 
   for (const j of jumps.toReversed()) {
-    const old = { distance: total.metres, time: total.freefall };
+    // Jumps that the owner's numbers count, but that are not in this logbook.
+    // What was reached before the first jump here is not celebrated.
+    const outside = numbered && j.number !== null ? Math.max(0, j.number - (before ?? 0) - 1) : 0;
+    if (before === null) total.outside += outside;
+    const old = { distance: distance(), time: total.freefall };
+    if (before !== null) total.outside += outside;
     const fall = fallOf(j);
     if (fall === null) total.withoutDistance++;
     else {
@@ -80,24 +90,26 @@ export function addUp(jumps) {
     const passed = (m) =>
       m.kind === 'count'
         ? j.number !== null && m.at <= j.number && m.at > (before ?? j.number - 1)
-        : old[m.kind] < m.at && { distance: total.metres, time: total.freefall }[m.kind] >= m.at;
+        : old[m.kind] < m.at && { distance: distance(), time: total.freefall }[m.kind] >= m.at;
     for (const m of MILESTONES) {
       if (reached.some((r) => r.id === m.id) || !passed(m)) continue;
-      reached.push({ ...m, exit: j.exit, metres: total.metres, freefall: total.freefall, jumps: total.jumps - jumps.indexOf(j) });
+      reached.push({ ...m, exit: j.exit, metres: distance(), estimated: total.outside > 0, freefall: total.freefall, jumps: total.jumps - jumps.indexOf(j) + total.outside });
     }
     before = j.number ?? before;
   }
   total.days = days.size;
 
-  const ahead = PLACES.find((m) => m.at > total.metres);
+  const ahead = PLACES.find((m) => m.at > distance());
   const average = total.withDistance ? total.metres / total.withDistance : 0;
+  const left = ahead ? ahead.at - distance() : 0;
   return {
     total,
+    distance: distance(),
     years: [...years].sort((a, b) => b[0].localeCompare(a[0])),
     names: Object.fromEntries(Object.entries(names).map(([key, counts]) => [key, [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))])),
     guesses,
     reached: reached.reverse(), // newest first; of one jump the biggest distance first
-    next: ahead && average > 0 ? { ...ahead, left: ahead.at - total.metres, jumps: Math.ceil((ahead.at - total.metres) / average) } : null,
+    next: ahead && average > 0 ? { ...ahead, left, jumps: Math.ceil(left / average) } : null,
   };
 }
 

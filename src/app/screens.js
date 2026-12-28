@@ -3,6 +3,7 @@
 import { showHeight } from '../heights.js';
 import { readCurve } from '../audible/messages.js';
 import { alarmPoints, curveSvg } from './curve.js';
+import { GUESSED_FALL } from '../logbook/statistics.js';
 import { count, esc, hours, km, kmh, minutes, weatherText, when } from './format.js';
 import { KINDS, NAMES, TYPES } from '../logbook/details.js';
 import { LONGEST, formOf } from '../logbook/form.js';
@@ -64,12 +65,12 @@ function milestoneCard(m) {
 
 /** What was added up when the milestone was passed. */
 export const milestoneFacts = (m) =>
-  m.kind === 'time' ? `${hours(m.freefall)} of freefall in ${count(m.jumps, 'jump')}.` : `${km(m.metres)} of freefall${m.kind === 'count' ? ' in this logbook' : ` in ${count(m.jumps, 'jump')}`}.`;
+  m.kind === 'time' ? `${hours(m.freefall)} of freefall${m.estimated ? ' in this logbook' : ` in ${count(m.jumps, 'jump')}`}.` : `${m.estimated ? 'About ' : ''}${km(m.metres)} of freefall${m.kind === 'count' ? '' : ` in ${count(m.jumps, 'jump')}`}.`;
 
-export function statistics({ stats: { total: t, years, names, guesses, reached, next } }) {
+export function statistics({ stats: { total: t, distance, years, names, guesses, reached, next } }) {
   if (!t.jumps) return '<div class="pad" style="padding-top:20px"><h1>Statistics</h1><p>Here your jumps are added up. Fetch jumps or add one by hand first.</p></div>';
   const facts = [
-    ['Freefall', km(t.metres)], ['Time in freefall', hours(t.freefall)], ['Under canopy', hours(t.canopy)], ['Jumps', t.jumps.toLocaleString('en-GB')], ['Days', t.days.toLocaleString('en-GB')],
+    [t.outside ? 'Freefall, about' : 'Freefall', km(distance)], ['Time in freefall', hours(t.freefall)], ['Under canopy', hours(t.canopy)], ['Jumps', (t.jumps + t.outside).toLocaleString('en-GB')], ['Days', t.days.toLocaleString('en-GB')],
   ];
   const missing = [
     t.withoutDistance && `${count(t.withoutDistance, 'jump')} without altitudes`,
@@ -88,7 +89,7 @@ export function statistics({ stats: { total: t, years, names, guesses, reached, 
     </div>
     <dl class="facts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd class="n">${v}</dd></div>`).join('')}</dl>
     <div class="pad">
-      <p class="soft" style="margin:0">All jumps in this logbook together.${missing.length ? ` Not complete: ${missing.join(', ')}.` : ''}</p>
+      <p class="soft" style="margin:0">${t.outside ? `${count(t.jumps, 'jump')} in this logbook, with ${km(t.metres)} of freefall. The other ${t.outside.toLocaleString('en-GB')}, from your own jump number, are estimated at ${km(GUESSED_FALL)} each. Time and days count this logbook only.` : 'All jumps in this logbook together. If you jumped before, set your own jump number. Then those count too, as an estimate.'}${missing.length ? ` Not complete: ${missing.join(', ')}.` : ''}</p>
       ${reached.length ? `<h2>Milestones</h2>${reached.map((m) => `<a class="stone" href="#share-${m.id}"><span><b>${m.you}</b><small>${when(m.exit) ?? 'Date unknown'}</small></span><span>Share</span></a>`).join('')}` : ''}
       ${bars('Jumps per year', years)}
       ${Object.entries(NAMES).map(([key, name]) => bars(name, names[key])).join('')}
@@ -172,7 +173,7 @@ function details(j) {
     </div>`;
 }
 
-export function jump({ jump: j, settings, unit, width }) {
+export function jump({ jump: j, settings, unit, width, labels }) {
   const s = j.summary;
   const f = j.facts;
   const facts = [
@@ -193,7 +194,7 @@ export function jump({ jump: j, settings, unit, width }) {
   const about = [
     time ? time + (j.exit.source === 'calculated' ? ', calculated from the time since switching on' : '') : 'Date needed',
     j.dayNumber > 1 && `jump ${j.dayNumber} of that day`,
-    s ? `Preset ${s.preset}` : 'added by hand',
+    s ? `Preset ${s.preset}${labels?.[s.preset] ? ` (${esc(labels[s.preset])})` : ''}` : 'added by hand',
   ].filter(Boolean);
   return `<div class="slab">
       <button class="back" data-do="back">Back to logbook</button>
@@ -340,7 +341,8 @@ export function audible({ device, settings, unit, trouble, safe, version }) {
     <div class="pad">
       <h2>Show heights in</h2>
       <div class="two" role="group" aria-label="Show heights in">${button('ft', 'Feet')}${button('m', 'Metres')}</div>
-      ${other ? `<p class="soft">The audible itself shows ${settings.general.unit === 'ft' ? 'feet' : 'metres'}.</p>` : ''}
+      ${other ? `<p class="soft">The audible itself showed ${settings.general.unit === 'ft' ? 'feet' : 'metres'} at the last contact.</p>
+        <button class="plain" data-do="changeUnit">Change the audible to ${unit === 'ft' ? 'feet' : 'metres'}</button>` : ''}
       <h2>Your logbook</h2>
       <p class="soft" style="margin:0">${
         safe ? 'Chrome keeps it, also when the phone gets full.' : 'Chrome may clear it when the phone gets full. Putting the app on the home screen helps.'

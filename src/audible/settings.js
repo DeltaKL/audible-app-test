@@ -5,8 +5,12 @@ import { OP, STATUS, RESULTS, PROTOCOL, commandData, readGeneral, readProfile, s
 import { crc32 } from './crc32.js';
 import { RefusedError } from './client.js';
 
+/** No saved settings can be read: "Damaged settings" in docs/bluetooth.md. */
+export class NoSettingsError extends Error {}
+
 /** The settings in use now: { number, general, profiles }. */
 export async function readSettings(client) {
+  if ((await client.hello()).settingsNumber === 0) throw new NoSettingsError('The audible cannot read its saved heights. Check the heights on the audible itself.');
   // The settings can change on the audible while they are being read, so the
   // number must be the same before and after.
   for (let tries = 0; tries < 3; tries++) {
@@ -24,8 +28,10 @@ export async function readSettings(client) {
  * called when the audible waits for the centre button.
  *
  * Returns { result, inUse }. `inUse` is always what the audible reports, never
- * what was sent. `result` is one of RESULTS, or 'changed meanwhile' when the
- * audible has other settings than `basedOn` or another change is waiting.
+ * what was sent. `result` is one of RESULTS, or:
+ *   'changed meanwhile'  the audible has other settings than `basedOn`
+ *   'already waiting'    an earlier change waits for the button
+ *   'in the menu'        someone is in the menu of the audible
  *
  * Throws LinkError if the connection breaks. The change may then still be
  * accepted on the audible, so read the settings again before showing any.
@@ -41,7 +47,8 @@ export async function offerSettings(client, set, basedOn, { onWaiting = () => {}
     await client.ask(OP.startSettings, commandData.startSettings(basedOn));
   } catch (e) {
     if (e instanceof RefusedError && e.status === STATUS.notNow) {
-      return { result: 'changed meanwhile', inUse: await readSettings(client) };
+      const inUse = await readSettings(client);
+      return { result: inUse.number === basedOn ? 'already waiting' : 'changed meanwhile', inUse };
     }
     throw e;
   }
@@ -50,10 +57,17 @@ export async function offerSettings(client, set, basedOn, { onWaiting = () => {}
   for (const [i, bytes] of parts.entries()) {
     await client.ask(OP.sendPart, commandData.sendPart(i, bytes));
   }
-  const end = await client.ask(OP.finishSettings, commandData.finishSettings(crc32(joinBytes(...parts))), () => {
-    onWaiting();
-    return acceptMs; // the audible waits 60 seconds for the button
-  });
+  let end;
+  try {
+    end = await client.ask(OP.finishSettings, commandData.finishSettings(crc32(joinBytes(...parts))), () => {
+      onWaiting();
+      return acceptMs; // the audible waits 60 seconds for the button
+    });
+  } catch (e) {
+    if (!(e instanceof RefusedError && e.status === STATUS.notNow)) throw e;
+    const inUse = await readSettings(client);
+    return { result: inUse.number === basedOn ? 'in the menu' : 'changed meanwhile', inUse };
+  }
   if (end.length !== 5 || !(end[0] in RESULTS)) throw new Error('The audible gave an unknown result.');
 
   const inUse = await readSettings(client);
@@ -62,4 +76,19 @@ export async function offerSettings(client, set, basedOn, { onWaiting = () => {}
     throw new Error('The audible says accepted, but has other heights in use. Check its screen.');
   }
   return { result, inUse };
+}
+
+/**
+ * Does a change still wait for the button? For after a lost connection. The
+ * audible refuses Start while one waits. A Start without parts changes nothing.
+ */
+export async function changeIsWaiting(client) {
+  const { settingsNumber } = await client.hello();
+  try {
+    await client.ask(OP.startSettings, commandData.startSettings(settingsNumber));
+    return false;
+  } catch (e) {
+    if (e instanceof RefusedError && e.status === STATUS.notNow) return (await client.hello()).settingsNumber === settingsNumber;
+    throw e;
+  }
 }

@@ -262,6 +262,7 @@ export class MadeUpAudible {
       onClose: () => {},
       send: async (bytes) => {
         if (this.link !== link) throw new Error('The connection was lost.');
+        if (bytes.length < 2 || bytes[1] === 0) throw new Error('Bluetooth write error');
         const copy = Uint8Array.from(bytes);
         setTimeout(() => {
           if (this.link !== link) return;
@@ -273,7 +274,13 @@ export class MadeUpAudible {
     this.link = link;
     this.messages = 0;
     this.sent = 0;
+    this.greeted = null; // major version of the app, after Hello
     return link;
+  }
+
+  /** The connection ends, for example because the phone is too far away. */
+  hangUp() {
+    this.#dropLink();
   }
 
   #dropLink() {
@@ -303,6 +310,7 @@ export class MadeUpAudible {
   }
 
   #notice() {
+    if (this.greeted === null) return;
     this.#send(0x7f, 0, 0, [this.battery, this.faults & 255, this.faults >> 8]);
   }
 
@@ -320,12 +328,15 @@ export class MadeUpAudible {
 
     switch (op) {
       case 0x01:
+        this.greeted = data[0];
         return answer(0, this.#hello());
       case 0x02:
+        if (v.getUint32(0, true) === 0 || Math.abs(v.getInt16(4, true)) > 14 * 60) return answer(3);
         this.clockShift = v.getUint32(0, true) - this.nowUtc();
         return answer(0);
       case 0x10: {
         const from = v.getUint32(0, true);
+        if (data[4] === 0) return answer(3);
         for (const j of this.jumps.filter((x) => x.id >= from).slice(0, data[4])) {
           const record = j.summary.slice();
           if (j.id === this.trouble.damageSummary) record[24] ^= 1;
@@ -345,10 +356,13 @@ export class MadeUpAudible {
         return answer(0, [...u32(jump.curve.length), ...u32(crc32(jump.curve))]);
       }
       case 0x20:
+        if (this.settingsNumber === 0) return answer(7);
         return data[0] < this.settings.length ? answer(0, this.settings[data[0]]) : answer(5);
       case 0x21:
-        if (this.waiting || v.getUint32(0, true) !== this.settingsNumber) return answer(4);
+        if (this.waiting || this.greeted !== this.major) return answer(4);
+        if (this.settingsNumber === 0 || v.getUint32(0, true) !== this.settingsNumber) return answer(4);
         this.staged = [];
+        this.basedOn = this.settingsNumber;
         return answer(0);
       case 0x22:
         if (!this.staged) return answer(4);
@@ -356,7 +370,11 @@ export class MadeUpAudible {
         this.staged[data[0]] = data.slice(1);
         return answer(0);
       case 0x23: {
-        if (!this.staged) return answer(4);
+        if (!this.staged || this.inMenu) return answer(4); // from the menu the set stays
+        if (this.basedOn !== this.settingsNumber) {
+          this.staged = null;
+          return answer(4);
+        }
         const parts = Array.from(this.staged, (p) => p ?? new Uint8Array());
         this.staged = null;
         const whole = Uint8Array.from(parts.flatMap((p) => [...p]));
@@ -386,7 +404,7 @@ export class MadeUpAudible {
   /** Stores the waiting set. Changing the marker is the one step that counts. */
   #store() {
     const { parts } = this.waiting;
-    if (this.trouble.writingFails) return this.#endWaiting(4);
+    if (this.trouble.writingFails || this.basedOn !== this.settingsNumber) return this.#endWaiting(4);
     if (this.trouble.powerCut === 'before') return this.switchOffAndOn();
     this.settings = parts;
     this.settingsNumber++;
