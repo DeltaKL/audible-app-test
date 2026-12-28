@@ -33,3 +33,12 @@ export function prepareTrouble(audible, kind) {
     audible.land();
   };
 }
+
+/**
+ * The made-up audible goes into the practice backup too. After a restore it
+ * must not have fewer jumps than the logbook.
+ */
+export function audibleAfterRestore(audible, saved, wasEmpty) {
+  const newest = (a) => a?.jumps?.at(-1)?.id ?? 0;
+  return saved && (wasEmpty || newest(saved) > newest(audible)) ? MadeUpAudible.restore(saved) : audible;
+}

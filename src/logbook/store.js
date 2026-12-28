@@ -62,13 +62,18 @@ export class Logbook {
 
   /** One change that happens whole or not at all, and is really on the disk. */
   #change(storeName, work) {
+    return this.#changeAll([storeName], (at) => work(at(storeName)));
+  }
+
+  /** The same, for more than one place at once. */
+  #changeAll(names, work) {
     return new Promise((resolve, reject) => {
-      const tx = this.#db.transaction(storeName, 'readwrite', { durability: 'strict' });
+      const tx = this.#db.transaction(names, 'readwrite', { durability: 'strict' });
       let result;
       let failed;
       tx.oncomplete = () => resolve(result);
       tx.onabort = () => reject(failed ?? tx.error);
-      work(tx.objectStore(storeName)).then(
+      work((name) => tx.objectStore(name)).then(
         (r) => (result = r),
         (e) => {
           failed = e;
@@ -177,11 +182,66 @@ export class Logbook {
     return jump?.deletedAt === null ? jump : undefined;
   }
 
+  // ---- backup ----
+
+  /** Everything that belongs in a backup, as it is at one moment. */
+  async everything() {
+    const tx = this.#db.transaction(['jumps', 'devices', 'settings', 'meta']);
+    const all = (name) => done(tx.objectStore(name).getAll());
+    const [jumps, devices, settings, owner] = await Promise.all([
+      all('jumps'), all('devices'), all('settings'), done(tx.objectStore('meta').get('owner')),
+    ]);
+    return { owner, jumps, devices, settings };
+  }
+
+  /**
+   * Adds a backup to what is here. Nothing is removed. Of two copies of the
+   * same jump the last changed one stays, also if that one is deleted.
+   * Returns the number of jumps added, and whether the logbook was empty.
+   */
+  restore({ owner, jumps, devices, settings }) {
+    return this.#changeAll(['jumps', 'devices', 'settings', 'meta'], async (at) => {
+      const wasEmpty = (await done(at('jumps').count())) === 0;
+      let added = 0;
+      for (const theirs of jumps) {
+        const ours = await done(at('jumps').get(theirs.id));
+        if (!ours && theirs.deletedAt === null) added++;
+        at('jumps').put(ours ? newestCopy(ours, theirs) : theirs);
+      }
+      for (const theirs of devices) {
+        const ours = (await done(at('devices').get(theirs.id))) ?? theirs;
+        const lastSeen = (theirs.seenAt ?? 0) > (ours.seenAt ?? 0) ? theirs : ours;
+        // Together they hold every jump up to the highest of the two.
+        at('devices').put({ ...lastSeen, storedUpTo: Math.max(ours.storedUpTo, theirs.storedUpTo) });
+      }
+      for (const theirs of settings) {
+        if (!(await done(at('settings').get([theirs.deviceId, theirs.number])))) at('settings').put(theirs);
+      }
+      // A new phone starts with a new owner. The first one counts.
+      const ours = await done(at('meta').get('owner'));
+      if (wasEmpty || owner.createdAt < ours.createdAt) at('meta').put(owner, 'owner');
+      return { added, wasEmpty };
+    });
+  }
+
+  /** Jumps that changed after `time`, deleted ones too: not in the last backup. */
+  async changedSince(time) {
+    const jumps = await done(this.#read('jumps').getAll());
+    return jumps.filter((j) => j.changedAt > time).length;
+  }
+
   /** Every jump that is not deleted, newest first. */
   async list() {
     const jumps = await done(this.#read('jumps').getAll());
     return newestFirst(jumps.filter((j) => j.deletedAt === null));
   }
+}
+
+/** The newest of two copies of a jump. A whole curve is never lost. */
+function newestCopy(a, b) {
+  const [newest, other] = b.changedAt > a.changedAt ? [b, a] : [a, b];
+  if (newest.curveState === 'whole' || other.curveState !== 'whole') return newest;
+  return { ...newest, curve: other.curve, curveState: 'whole' };
 }
 
 /**

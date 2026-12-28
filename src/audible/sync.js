@@ -15,7 +15,7 @@ export function exitTime(summary, hello, helloAt) {
   }
   if (summary.switchOn === hello.switchOn) {
     const utc = Math.round(helloAt / 1000) - hello.secondsOn + summary.secondsToExit;
-    return { utc, offsetMinutes: -new Date(utc * 1000).getTimezoneOffset(), source: 'calculated' };
+    return { utc, offsetMinutes: 0 - new Date(utc * 1000).getTimezoneOffset(), source: 'calculated' };
   }
   return { utc: null, offsetMinutes: null, source: 'ask' }; // never guess
 }

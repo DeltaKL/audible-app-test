@@ -39,7 +39,14 @@ export function welcome() {
   </div>`;
 }
 
-export function logbook({ jumps, status, busy, unit, width }) {
+/** One line about the backup, or nothing if all is in it. */
+function backupLine({ jumps, notBackedUp }) {
+  if (!jumps.length) return '<a class="line" href="#backup">Restore a backup</a>';
+  if (!notBackedUp) return '';
+  return `<a class="line" href="#backup">${count(notBackedUp, 'jump')} ${notBackedUp === 1 ? 'is' : 'are'} not in a backup yet</a>`;
+}
+
+export function logbook({ jumps, status, busy, unit, width, notBackedUp }) {
   const latest = jumps.find((j) => j.curveState === 'whole');
   return `<div class="slab">${PRACTICE}
       <h1>${jumps.length ? count(jumps.length, 'jump') : 'No jumps yet'}</h1>
@@ -47,6 +54,7 @@ export function logbook({ jumps, status, busy, unit, width }) {
       <button class="big" data-do="fetch" ${busy ? 'disabled' : ''}>Fetch jumps</button>
       ${latest ? curve(latest, { width, height: 110, unit }) : ''}
     </div>
+    ${backupLine({ jumps, notBackedUp })}
     ${jumps.map((j) => `<a class="row" href="${link(j)}">
       <span class="n">${j.jumpId}</span>
       <span><b>Preset ${j.summary.preset}</b>${dateText(j)}</span>
@@ -89,7 +97,7 @@ export function jump({ jump: j, settings, unit, width }) {
       <p>${time ? time + (j.exit.source === 'calculated' ? ', calculated from the time since switching on' : '') : 'Date needed'}</p>
       ${curve(j, { width, height: 190, unit, settings })}
     </div>
-    ${time ? '' : '<p class="safety">The audible was switched off before it met your phone, so it lost the time. Filling in the date comes in a later step.</p>'}
+    ${time ? '' : '<p class="safety">The audible was switched off before it met your phone, so it lost the time. Filling in the date is not possible yet.</p>'}
     <dl class="facts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd class="n">${v}</dd></div>`).join('')}</dl>
     <div class="pad">
       <p style="margin:0">${soundedText(j, settings, unit)} ${
@@ -145,7 +153,8 @@ export function audible({ device, settings, unit, trouble, safe, version }) {
       <h2>Your logbook</h2>
       <p class="soft" style="margin:0">${
         safe ? 'Chrome keeps it, also when the phone gets full.' : 'Chrome may clear it when the phone gets full. Putting the app on the home screen helps.'
-      } Clearing the data of this site always wipes it.</p>
+      } Clearing the data of this site always wipes it, so keep a backup.</p>
+      <a class="plain" href="#backup">Backup and export</a>
       <h2>Practice</h2>
       <p class="soft" style="margin:0">These buttons work the made-up audible.</p>
       <button class="plain" data-do="another">Make another jump</button>
@@ -153,5 +162,36 @@ export function audible({ device, settings, unit, trouble, safe, version }) {
       <select id="trouble">${TROUBLE.map(([v, t]) => `<option value="${v}" ${v === trouble ? 'selected' : ''}>${t}</option>`).join('')}</select>
       <button class="plain" data-do="wipe">Start practice over</button>
       <p class="soft">Version ${esc(version)}</p>
+    </div>`;
+}
+
+export function backup({ jumps, lastBackup, notBackedUp, canSend, busy, message, waiting }) {
+  const off = busy ? 'disabled' : '';
+  const local = (ms) => when({ utc: ms / 1000, offsetMinutes: -new Date(ms).getTimezoneOffset() });
+  const last = lastBackup ? `${local(lastBackup)}${notBackedUp ? `. ${count(notBackedUp, 'jump')} changed since then.` : ''}` : 'None yet';
+  if (waiting) {
+    return `<div class="pad" style="padding-top:20px"><h1>Restore this backup?</h1>
+      <p>Made on ${local(waiting.madeAt)}, with ${count(waiting.total, 'jump')}. ${
+        waiting.fresh ? `${count(waiting.fresh, 'jump')} ${waiting.fresh === 1 ? 'is' : 'are'} not in your logbook yet.` : 'All of them are in your logbook already.'
+      }</p>
+      <p>The jumps are added. Nothing in your logbook is removed. If a jump is in both, the copy that was changed last stays.</p>
+      ${waiting.otherOwner ? '<p class="safety" style="margin:0 0 16px">This backup was made in another logbook. Restore it only if those jumps are yours.</p>' : ''}
+      <button class="big" data-do="restore" ${off}>Restore</button>
+      <button class="plain" data-do="cancelRestore" ${off}>Cancel</button></div>`;
+  }
+  return `<div class="pad" style="padding-top:20px"><h1>Backup</h1>
+      <p id="message" role="status" ${message ? '' : 'hidden'} class="note">${esc(message)}</p>
+      <p><strong>Last backup:</strong> ${last}</p>
+      ${canSend ? `<button class="big" data-do="sendBackup" ${off}>Send backup to…</button>
+      <p class="soft">For example to Google Drive or your own mail. Then you still have it if you lose your phone.</p>` : ''}
+      <button class="${canSend ? 'plain' : 'big'}" data-do="saveBackup" ${off}>Save backup on this phone</button>
+      <p class="soft">It goes to your downloads. Keep the file to yourself: it holds your whole logbook and the key that shows it is yours.</p>
+      <h2>Restore</h2>
+      <label class="plain file" for="file">Choose a backup file</label>
+      <input id="file" type="file" accept=".txt,.json,text/plain,application/json" ${off}>
+      <h2>Table for Excel</h2>
+      <p class="soft" style="margin-top:0">A CSV file with one line per jump, in the unit the app shows now. It is not a backup.</p>
+      ${canSend ? `<button class="plain" data-do="sendCsv" ${off || (jumps.length ? '' : 'disabled')}>Send table to…</button>` : ''}
+      <button class="plain" data-do="saveCsv" ${off || (jumps.length ? '' : 'disabled')}>Save table on this phone</button>
     </div>`;
 }

@@ -1,7 +1,7 @@
 // Sends one command at a time over a link and waits for its last answer.
 //
 // A link is anything with: send(bytes) -> promise, onMessage, onClose, close().
-// The made-up audible has one; real Bluetooth gets one in step 6.
+// The made-up audible has one; real Bluetooth gets one in step 7.
 
 import { OP, STATUS, command, commandData, readAnswer, readHello, readNotice } from './messages.js';
 
