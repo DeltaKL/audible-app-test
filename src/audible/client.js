@@ -1,7 +1,7 @@
 // Sends one command at a time over a link and waits for its last answer.
 //
 // A link is anything with: send(bytes) -> promise, onMessage, onClose, close().
-// The made-up audible has one; real Bluetooth gets one in step 7.
+// The made-up audible has one, and so has bluetooth.js.
 
 import { OP, STATUS, command, commandData, readAnswer, readHello, readNotice } from './messages.js';
 
@@ -54,6 +54,8 @@ export class Client {
 
   close() {
     this.#link.close();
+    this.#closed = true;
+    this.#waiting?.fail(new LinkError('The connection was ended.'));
   }
 
   /**
@@ -91,7 +93,8 @@ export class Client {
           if (status === STATUS.done) return stop(resolve, piece);
           if (status !== STATUS.more) return stop(reject, new RefusedError(status));
           try {
-            wait(onPiece(piece) ?? this.answerMs);
+            const ms = onPiece(piece) ?? this.answerMs;
+            if (this.#waiting?.seq === seq) wait(ms); // not if onPiece closed the connection
           } catch (e) {
             stop(reject, e);
           }

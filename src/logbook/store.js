@@ -8,6 +8,7 @@ const VERSION = 2; // 2: drop zones, people, aircraft and gear, and details per 
 
 export const REAL = 'audible-logbook';
 export const PRACTICE = 'audible-practice'; // made-up jumps never mix with real ones
+export const BLUETOOTH_TEST = 'audible-bluetooth-test'; // from a board on the table
 
 const done = (request) =>
   new Promise((resolve, reject) => {
@@ -189,6 +190,11 @@ export class Logbook {
 
   saveContact(hello, seenAt) {
     return this.#updateDevice(hello.deviceId, { hello, seenAt });
+  }
+
+  /** Where the phone was at a contact, to look for a lost audible. */
+  saveLastPlace(deviceId, { lat, lon }, at) {
+    return this.#updateDevice(deviceId, { lastPlace: { lat, lon, at } });
   }
 
   /** The owner's own name for a preset. Only in the app: the audible shows the number. */

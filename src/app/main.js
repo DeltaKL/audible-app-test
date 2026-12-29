@@ -1,11 +1,13 @@
 // Starts the app, shows the right screen and handles every tap.
 
-import { Logbook, PRACTICE, handJump, jumpKey } from '../logbook/store.js';
+import { Logbook, handJump, jumpKey } from '../logbook/store.js';
 import { landedJustNow, lookAt, nearestPlace } from '../logbook/details.js';
 import { cleanName, readForm, typedExit } from '../logbook/form.js';
 import { lookUpWeather } from '../logbook/weather.js';
 import { locationAllowed, whereAmI } from './location.js';
 import { Client, LinkError } from '../audible/client.js';
+import { Radio } from '../audible/bluetooth.js';
+import { SPACES } from './spaces.js';
 import { sync } from '../audible/sync.js';
 import { NoSettingsError, changeIsWaiting, offerSettings, readSettings } from '../audible/settings.js';
 import { joinBytes, sameBytes, settingsParts } from '../audible/messages.js';
@@ -45,7 +47,8 @@ const choice = {
 const state = {
   welcomed: choice.get('welcome') === 'yes',
   unit: choice.get('unit') === 'm' ? 'm' : 'ft', // feet first
-  status: 'Fetch the jumps from the made-up audible.',
+  space: SPACES[choice.get('space')] ?? SPACES.practice,
+  status: '',
   busy: false,
   trouble: 'none',
   safe: false,
@@ -59,9 +62,10 @@ const state = {
   picture: null, // the picture to share, ready before the tap: the share menu does not wait
   draft: null, // a new jump that is being typed in
 };
-const KIND = 'practice';
+const radio = new Radio(navigator.bluetooth);
 let book;
-let audible;
+let audible; // the made-up one, only in practice
+let talking; // the Client while there is a connection
 let drawn; // the made-up audible with its screen and buttons
 let listScroll = 0;
 let shown = '';
@@ -102,9 +106,9 @@ async function html(name) {
   if (name === 'audible') {
     const device = await book.lastDevice();
     const settings = device && (await book.settings(device.id, device.hello.settingsNumber));
-    return screens.audible({ ...state, device, settings });
+    return screens.audible({ ...state, device, settings, placeAllowed: await locationAllowed() });
   }
-  if (name === 'alarms') return alarmsScreen({ ...state, ...(await alarmState()), note: state.alarmNote, canPress: !!audible.waiting });
+  if (name === 'alarms') return alarmsScreen({ ...state, ...(await alarmState()), note: state.alarmNote, canPress: !!audible?.waiting });
   if (name === 'new' || name.startsWith('edit-')) {
     const form = await formJump(name.slice(5));
     if (form.jump) return screens.edit({ ...form, unit, isNew: name === 'new' });
@@ -112,7 +116,7 @@ async function html(name) {
   const all = await look();
   if (name === 'names') return screens.names({ ...all, message: state.message });
   if (name === 'number' && all.jumps.length) return screens.number({ jump: all.jumps[0] });
-  if (name === 'statistics') return screens.statistics({ stats: addUp(all.jumps) });
+  if (name === 'statistics') return screens.statistics({ ...state, stats: addUp(all.jumps) });
   if (name.startsWith('share-')) {
     const milestone = addUp(all.jumps).reached.find((m) => m.id === name.slice(6));
     if (milestone) return screens.share({ milestone, canSend: canSendFiles(), message: state.message });
@@ -169,17 +173,41 @@ function describe({ added, curves, missing, damaged, restartedCount }) {
   return lines.join(' ');
 }
 
+/** Call it straight from the tap: Chrome shows its list of Bluetooth devices only then. */
+function connect(onStatus) {
+  const link = (async () => (audible ? audible.connect() : radio.connect(onStatus)))();
+  link.catch(() => {}); // it is awaited later
+  return link;
+}
+
+const keepAudible = () => audible && saveAudible(book, audible);
+
+/** Every contact starts like this: docs/bluetooth.md, "Date and time". */
+async function greet(client) {
+  const hello = await client.hello();
+  await client.setTime();
+  rememberLastPlace(book, hello.deviceId).catch(() => {});
+  return hello;
+}
+
+async function rememberLastPlace(inBook, deviceId) {
+  if (!(await locationAllowed())) return;
+  const at = Date.now();
+  await inBook.saveLastPlace(deviceId, await whereAmI(), at);
+}
+
 /** Remembers where the phone was, for jumps that landed just now. */
 async function rememberPlace(deviceId, jumpIds) {
   if (!jumpIds.length || !(await locationAllowed())) return;
   const now = Date.now();
-  const { jumps } = await book.whole();
+  const inBook = book;
+  const { jumps } = await inBook.whole();
   const keys = new Set(jumpIds.map((id) => jumpKey(deviceId, id)));
   const landed = jumps.filter((j) => keys.has(j.id) && !j.seenNear && landedJustNow(j, now)).map((j) => j.id);
   if (!landed.length) return;
   const here = await whereAmI().catch(() => null);
   if (!here) return; // then the owner fills in the drop zone
-  await book.saveSeenNear(landed, here);
+  await inBook.saveSeenNear(landed, here);
   await drawQuietly();
 }
 
@@ -188,9 +216,10 @@ let looking = false;
 async function weather() {
   if (looking || !navigator.onLine) return;
   looking = true;
+  const inBook = book; // practice and the test can change places meanwhile
   try {
     const { jumps } = await look();
-    if (await lookUpWeather(jumps, { save: (id, value) => book.saveWeather(id, value), skip: noWeather })) await drawQuietly();
+    if (await lookUpWeather(jumps, { save: (id, value) => inBook.saveWeather(id, value), skip: noWeather })) await drawQuietly();
   } catch {
     // For example practice that starts over meanwhile. Tried again later.
   } finally {
@@ -201,13 +230,14 @@ async function weather() {
 async function fetchJumps() {
   if (state.busy) return;
   state.busy = true;
+  const endTrouble = audible ? prepareTrouble(audible, state.trouble) : () => {};
   say('Fetching…');
+  const link = connect(say);
   await draw();
-  const endTrouble = prepareTrouble(audible, state.trouble);
-  let client;
   let added = 0;
   try {
-    client = new Client(audible.connect());
+    const client = (talking = new Client(await link));
+    const { deviceId } = await greet(client);
     const report = await sync(client, book, {
       onProgress: ({ jump, of }) => {
         added++;
@@ -216,15 +246,15 @@ async function fetchJumps() {
     });
     const { problem } = await readAudible(client);
     say([describe(report), problem].filter(Boolean).join(' '));
-    rememberPlace(report.hello.deviceId, report.added).catch(() => {});
+    rememberPlace(deviceId, report.added).catch(() => {});
   } catch (e) {
     const kept = added ? ` ${count(added, 'jump')} arrived and ${added === 1 ? 'is' : 'are'} kept.` : '';
     say(e instanceof LinkError ? `${e.message}${kept} Fetch again to go on.` : e.message);
   } finally {
-    client?.close();
+    stopTalking();
     endTrouble();
     state.trouble = 'none';
-    await saveAudible(book, audible);
+    await keepAudible();
     state.busy = false;
     await draw();
     weather();
@@ -253,7 +283,7 @@ async function keepSettings(hello, settings) {
 
 /** Reads the heights in use, and finds out how an earlier change ended. */
 async function readAudible(client) {
-  const hello = await client.hello();
+  const hello = await greet(client);
   let settings;
   try {
     settings = await readSettings(client);
@@ -279,24 +309,33 @@ async function onAlarmsScreen(work) {
   if (state.busy) return;
   state.busy = true;
   state.alarmNote = 'Talking to the audible…';
+  const link = connect((text) => {
+    state.alarmNote = text;
+    if ($('message')) $('message').textContent = text;
+  });
   await draw();
-  let client;
   try {
-    client = new Client(audible.connect());
-    state.alarmNote = (await work(client)) ?? '';
+    talking = new Client(await link);
+    state.alarmNote = (await work(talking)) ?? '';
   } catch (e) {
     state.alarmNote = e.message;
     if (e instanceof LinkError) {
       state.alarmNote += (await alarmState()).offered ? ' The app does not know if your change was accepted. Read the audible to find out.' : ' Nothing was changed.';
     }
   } finally {
-    client?.close();
+    stopTalking();
     hideAudible();
-    await saveAudible(book, audible);
+    await keepAudible();
     state.busy = false;
     await draw();
     $('main').scrollTop = 0;
   }
+}
+
+/** Lets go of the audible: it has room for one phone. */
+function stopTalking() {
+  talking?.close();
+  talking = null;
 }
 
 const RESULT_TEXT = {
@@ -319,7 +358,7 @@ const sendChange = (choose) =>
       return problem ?? ended;
     }
     const set = withDraft(settings, choose(draft));
-    const hello = await client.hello();
+    const hello = await greet(client);
     if (hello.deviceId !== device.id) throw new Error('This is another audible. Read it first.');
     // Stored first: also when the connection breaks, the app knows what to look for.
     await book.setMeta('offered change', { deviceId: device.id, basedOn: settings.number, set });
@@ -337,10 +376,10 @@ const sendChange = (choose) =>
   });
 
 function showAudible() {
-  if (!audible.waiting) return;
+  if (audible && !audible.waiting) return;
   drawn?.stop();
-  drawn = new DrawnAudible(audible, () => $('drawn') && ($('drawn').innerHTML = drawn.html()));
-  $('sheet').innerHTML = waitingSheet(drawn.html());
+  drawn = audible && new DrawnAudible(audible, () => $('drawn') && ($('drawn').innerHTML = drawn.html()));
+  $('sheet').innerHTML = waitingSheet(drawn?.html());
   $('sheet').hidden = false;
   $('sheet').querySelector('button')?.focus();
 }
@@ -372,7 +411,7 @@ async function paint() {
   const canvas = $('picture');
   const milestone = addUp((await look()).jumps).reached.find((m) => m.id === screenName().slice(6));
   if (!milestone || !canvas) return;
-  await drawPicture(canvas, { ...milestone, facts: screens.milestoneFacts(milestone), extra: $('extra')?.value.trim(), practice: KIND === 'practice' });
+  await drawPicture(canvas, { ...milestone, facts: screens.milestoneFacts(milestone), extra: $('extra')?.value.trim(), badge: state.space.badge });
   const file = await pictureFile(canvas);
   if (turn === painting) state.picture = file;
 }
@@ -479,8 +518,8 @@ async function onBackupScreen(work) {
 
 async function makeBackup(deliver, message) {
   const madeAt = Date.now();
-  const content = { ...(await book.everything()), madeUpAudible: audible.save() };
-  const delivered = await deliver(`audible-${KIND}-backup-${today()}.txt`, writeBackup(KIND, content, madeAt), 'text/plain');
+  const content = { ...(await book.everything()), ...(audible && { madeUpAudible: audible.save() }) };
+  const delivered = await deliver(`audible-${state.space.kind}-backup-${today()}.txt`, writeBackup(state.space.kind, content, madeAt), 'text/plain');
   if (!delivered) return 'Cancelled. No backup was made.';
   await book.setMeta('last backup', madeAt);
   return message;
@@ -488,11 +527,11 @@ async function makeBackup(deliver, message) {
 
 async function makeCsv(deliver, message) {
   const text = writeCsv((await look()).jumps, state.unit);
-  return (await deliver(`audible-${KIND}-jumps-${today()}.csv`, text, 'text/csv')) ? message : 'Cancelled.';
+  return (await deliver(`audible-${state.space.kind}-jumps-${today()}.csv`, text, 'text/csv')) ? message : 'Cancelled.';
 }
 
 async function openBackup(file) {
-  const { madeAt, content } = readBackup(await file.text(), KIND);
+  const { madeAt, content } = readBackup(await file.text(), state.space.kind);
   const here = await book.everything();
   const known = new Set(here.jumps.map((j) => j.id));
   const jumps = content.jumps.filter((j) => j.deletedAt === null);
@@ -510,8 +549,8 @@ async function restore() {
   const { added, wasEmpty } = await book.restore(content);
   state.waiting = null;
   if (wasEmpty) await book.setMeta('last backup', madeAt);
-  audible = audibleAfterRestore(audible, content.madeUpAudible, wasEmpty);
-  await saveAudible(book, audible);
+  if (audible) audible = audibleAfterRestore(audible, content.madeUpAudible, wasEmpty);
+  await keepAudible();
   state.status = `${count(added, 'jump')} restored from your backup.`;
   weather();
   return state.status;
@@ -551,7 +590,7 @@ const actions = {
   /** The audible goes on waiting, as after a lost connection. */
   hideAudible() {
     hideAudible();
-    if (state.busy) audible.hangUp();
+    if (state.busy) stopTalking();
   },
   leaveForm(button) {
     const { id } = button.form.dataset;
@@ -619,20 +658,36 @@ const actions = {
   },
   async another() {
     makeJump(audible);
-    await saveAudible(book, audible);
+    await keepAudible();
     state.status = 'A new made-up jump is waiting on the audible.';
     location.hash = 'logbook';
   },
-  async wipe() {
+  async wipe(button) {
+    if (button.dataset.confirm && !button.dataset.sure) {
+      button.dataset.sure = 'yes';
+      button.textContent = button.dataset.confirm;
+      return;
+    }
     book.close();
-    await Logbook.delete(PRACTICE);
-    book = await Logbook.open(PRACTICE);
-    audible = await loadAudible(book);
-    state.deleted = null;
-    state.preset = null;
-    state.alarmNote = '';
-    state.status = 'Practice starts over. Fetch the jumps from the made-up audible.';
+    await Logbook.delete(state.space.database);
+    await openSpace(state.space);
+    state.status = state.space.wiped;
     location.hash = 'logbook';
+  },
+  otherAudible() {
+    radio.forget();
+    state.status = 'Tap Fetch jumps and pick another audible.';
+    location.hash = 'logbook';
+  },
+  async allowPlace(button) {
+    button.disabled = true;
+    try {
+      await whereAmI(); // asks for permission
+      state.status = 'From the next contact on, the app remembers the place.';
+      await draw();
+    } catch (e) {
+      button.textContent = e.message;
+    }
   },
 };
 
@@ -642,7 +697,14 @@ function listen() {
     if (!button) return;
     const { do: action, unit, person } = button.dataset;
     if (person) return togglePerson(person);
-    const { alarm, what, preset } = button.dataset;
+    const { alarm, what, preset, space } = button.dataset;
+    if (space) {
+      if (state.busy || space === state.space.kind) return;
+      book.close();
+      await openSpace(SPACES[space]);
+      choice.set('space', space);
+      return draw();
+    }
     if (preset) {
       state.preset = Number(preset);
       return draw();
@@ -667,7 +729,7 @@ function listen() {
       // Nobody listens: the app finds out when it reads the audible again.
       hideAudible();
       state.alarmNote = 'You answered on the audible. Read it to see what it uses now.';
-      saveAudible(book, audible).then(draw);
+      keepAudible().then(draw);
     }
   });
   let saving = false;
@@ -712,13 +774,19 @@ function listen() {
   });
 }
 
+/** Opens the logbook of practice or of the Bluetooth test. */
+async function openSpace(space) {
+  book = await Logbook.open(space.database);
+  audible = space.kind === 'practice' ? await loadAudible(book) : null;
+  await keepAudible();
+  Object.assign(state, { space, status: space.start, deleted: null, waiting: null, preset: null, alarmNote: '', message: '' });
+}
+
 async function start() {
   // Ask Chrome not to clear the logbook by itself. It decides without a question.
   state.safe = (await navigator.storage?.persist?.().catch(() => false)) ?? false;
   state.version = await appVersion();
-  book = await Logbook.open(PRACTICE); // the real logbook opens when real Bluetooth is there
-  audible = await loadAudible(book);
-  await saveAudible(book, audible);
+  await openSpace(state.space);
   listen();
   await draw();
   addEventListener('online', weather);

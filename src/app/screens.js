@@ -9,7 +9,7 @@ import { KINDS, NAMES, TYPES } from '../logbook/details.js';
 import { LONGEST, formOf } from '../logbook/form.js';
 
 export const SAFETY = '<strong>An extra cue only.</strong> The audible never replaces a visual altimeter.';
-const PRACTICE = '<span class="practice">Practice, with made-up jumps</span>';
+const badge = ({ badge: text }) => `<span class="practice">${text}</span>`;
 
 const link = (jump) => `#jump-${jump.id}`;
 
@@ -44,7 +44,7 @@ export function welcome() {
     <h1>Your jumps, from your audible</h1>
     <p>${SAFETY}</p>
     <p>Always jump with a visual altimeter and decide by that one.</p>
-    <p>This is a practice version. Its audible and its jumps are made up.</p>
+    <p>This is a test version. It starts with a made-up audible and made-up jumps. Do not keep real jumps in it yet.</p>
     <button class="big" data-do="welcome">I understand</button>
   </div>`;
 }
@@ -67,7 +67,7 @@ function milestoneCard(m) {
 export const milestoneFacts = (m) =>
   m.kind === 'time' ? `${hours(m.freefall)} of freefall${m.estimated ? ' in this logbook' : ` in ${count(m.jumps, 'jump')}`}.` : `${m.estimated ? 'About ' : ''}${km(m.metres)} of freefall${m.kind === 'count' ? '' : ` in ${count(m.jumps, 'jump')}`}.`;
 
-export function statistics({ stats: { total: t, distance, years, names, guesses, reached, next } }) {
+export function statistics({ space, stats: { total: t, distance, years, names, guesses, reached, next } }) {
   if (!t.jumps) return '<div class="pad" style="padding-top:20px"><h1>Statistics</h1><p>Here your jumps are added up. Fetch jumps or add one by hand first.</p></div>';
   const facts = [
     [t.outside ? 'Freefall, about' : 'Freefall', km(distance)], ['Time in freefall', hours(t.freefall)], ['Under canopy', hours(t.canopy)], ['Jumps', (t.jumps + t.outside).toLocaleString('en-GB')], ['Days', t.days.toLocaleString('en-GB')],
@@ -83,7 +83,7 @@ export function statistics({ stats: { total: t, distance, years, names, guesses,
     return `<h2>${title}</h2>${list.slice(0, 10).map(([name, n]) => `<div class="bar"><span>${esc(name)}</span><b>${n.toLocaleString('en-GB')}</b><i style="width:${((n / most) * 100).toFixed(1)}%"></i></div>`).join('')}
       ${more > 0 ? `<p class="hint">And ${more} more.</p>` : ''}`;
   };
-  return `<div class="slab">${PRACTICE}<h1>Statistics</h1>
+  return `<div class="slab">${badge(space)}<h1>Statistics</h1>
       ${next ? `<p>Next: ${next.what}. ${km(next.left)} to go, about ${count(next.jumps, 'jump')}.</p>
       <div class="way" role="img" aria-label="${Math.floor(((next.at - next.left) / next.at) * 100)}% of the way"><i style="width:${(((next.at - next.left) / next.at) * 100).toFixed(1)}%"></i></div>` : '<br>'}
     </div>
@@ -109,9 +109,9 @@ export function share({ milestone: m, canSend, message }) {
       <button class="plain" data-do="goBack">Back</button></div>`;
 }
 
-export function logbook({ jumps, status, busy, unit, width, notBackedUp, deleted, celebrate }) {
+export function logbook({ space, jumps, status, busy, unit, width, notBackedUp, deleted, celebrate }) {
   const latest = jumps.find((j) => j.curveState === 'whole');
-  return `<div class="slab">${PRACTICE}
+  return `<div class="slab">${badge(space)}
       <h1>${jumps.length ? count(jumps.length, 'jump') : 'No jumps yet'}</h1>
       <p id="status" role="status">${esc(status)}</p>
       <button class="big" data-do="fetch" ${busy ? 'disabled' : ''}>Fetch jumps</button>
@@ -315,7 +315,25 @@ function heightsText(settings, unit) {
   return `Preset ${settings.general.inUse}<br>${all.map(([n, h]) => `Altitude ${n}: ${h ? showHeight(h, unit) : 'off'}`).join('<br>')}`;
 }
 
-export function audible({ device, settings, unit, trouble, safe, version }) {
+/** A geo: address opens the maps app of the phone. */
+const lastPlace = ({ lat, lon, at }) => {
+  const spot = `${lat.toFixed(5)},${lon.toFixed(5)}`;
+  return `<a href="geo:${spot}?q=${spot}(Audible)">Open in maps</a><br>${when({ utc: at / 1000, offsetMinutes: -new Date(at).getTimezoneOffset() })}`;
+};
+
+const PRACTISE = (trouble) => `<h2>Practice</h2>
+      <p class="soft" style="margin:0">These buttons work the made-up audible.</p>
+      <button class="plain" data-do="another">Make another jump</button>
+      <label for="trouble">What goes wrong at the next fetch?</label>
+      <select id="trouble">${TROUBLE.map(([v, t]) => `<option value="${v}" ${v === trouble ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <button class="plain" data-do="wipe">Start practice over</button>`;
+
+const BLUETOOTH = `<h2>Bluetooth</h2>
+      <p class="soft" style="margin:0">The first time, choose Pair on the audible. Then tap Fetch jumps here, pick "Audible" from the list, and type the code that the audible shows. After opening the app again, you pick it from the list once more.</p>
+      <button class="plain" data-do="otherAudible">Pick another audible</button>
+      <button class="plain" data-do="wipe" data-confirm="Tap again to wipe the test logbook">Wipe the test logbook</button>`;
+
+export function audible({ space, device, settings, unit, trouble, safe, version, placeAllowed }) {
   const h = device?.hello;
   const faults = h && [
     h.faults.selfTest && 'self-test',
@@ -330,6 +348,7 @@ export function audible({ device, settings, unit, trouble, safe, version }) {
         ['Battery then', `${h.battery}%`],
         ['Problems', faults.length ? `<span class="hot">${faults.join(', ')}</span>` : 'None reported'],
         ...(settings ? [['In use then', heightsText(settings, unit)]] : []),
+        ...(device.lastPlace ? [['Last place', lastPlace(device.lastPlace)]] : []),
         ['Program', esc(h.program)],
       ]
     : [['Last contact', 'None yet']];
@@ -339,6 +358,10 @@ export function audible({ device, settings, unit, trouble, safe, version }) {
     <dl>${facts.map(([k, v]) => `<div class="info"><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>
     <p class="safety" style="margin-top:8px">${SAFETY}</p>
     <div class="pad">
+      <h2>Talk to</h2>
+      <div class="two" role="group" aria-label="Talk to"><button data-space="practice" aria-pressed="${space.kind === 'practice'}">Made-up audible</button><button data-space="test" aria-pressed="${space.kind === 'test'}">Bluetooth</button></div>
+      <p class="soft">Each has its own logbook. ${space.kind === 'test' ? 'This one is for trying the audible on the table. Do not keep real jumps in it yet.' : ''}</p>
+      ${h && !placeAllowed ? '<h2>If you lose it</h2><p class="soft" style="margin:0">The app can remember where your phone was when it last talked to the audible. That stays on your phone and in your backup.</p><button class="plain" data-do="allowPlace">Remember the last place</button>' : ''}
       <h2>Show heights in</h2>
       <div class="two" role="group" aria-label="Show heights in">${button('ft', 'Feet')}${button('m', 'Metres')}</div>
       ${other ? `<p class="soft">The audible itself showed ${settings.general.unit === 'ft' ? 'feet' : 'metres'} at the last contact.</p>
@@ -350,12 +373,7 @@ export function audible({ device, settings, unit, trouble, safe, version }) {
       <a class="plain" href="#backup">Backup and export</a>
       <a class="plain" href="#names">Drop zones, gear and people</a>
       <p class="soft">For the weather, the app asks Open-Meteo.com about the place and day of a jump. It sends the place, to about a kilometre, and the day. The weather needs internet.</p>
-      <h2>Practice</h2>
-      <p class="soft" style="margin:0">These buttons work the made-up audible.</p>
-      <button class="plain" data-do="another">Make another jump</button>
-      <label for="trouble">What goes wrong at the next fetch?</label>
-      <select id="trouble">${TROUBLE.map(([v, t]) => `<option value="${v}" ${v === trouble ? 'selected' : ''}>${t}</option>`).join('')}</select>
-      <button class="plain" data-do="wipe">Start practice over</button>
+      ${space.kind === 'practice' ? PRACTISE(trouble) : BLUETOOTH}
       <p class="soft">Version ${esc(version)}</p>
     </div>`;
 }

@@ -24,7 +24,7 @@ export function prepareTrouble(audible, kind) {
     for (let i = 0; i < 3; i++) makeJump(audible);
     audible.forgetOldest(audible.jumps.length - 1);
   }
-  if (kind === 'break') audible.trouble = { breakAfter: 7 }; // two jumps arrive
+  if (kind === 'break') audible.trouble = { breakAfter: 11 }; // two jumps arrive
   if (kind === 'damage') audible.trouble = { damageSummary: audible.jumps.at(-2).id };
   if (kind === 'silent') audible.trouble = { silent: true };
   if (kind === 'air') audible.startClimb();

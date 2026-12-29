@@ -1,7 +1,7 @@
 // Keeps a copy of the app on the phone, so that it opens without internet.
 // tools/build.js fills in the version and the files.
 
-const VERSION = '28400bbc';
+const VERSION = 'f6f929ea';
 const FILES = [
   "./",
   "version.txt",
@@ -29,6 +29,8 @@ const FILES = [
   "src/app/picture.js",
   "src/app/practice.js",
   "src/app/screens.js",
+  "src/app/spaces.js",
+  "src/audible/bluetooth.js",
   "src/audible/client.js",
   "src/audible/crc32.js",
   "src/audible/messages.js",

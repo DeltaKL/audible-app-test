@@ -22,7 +22,7 @@ export function whereAmI() {
     navigator.geolocation.getCurrentPosition(
       ({ coords }) => resolve({ lat: coords.latitude, lon: coords.longitude }),
       (e) => reject(new Error(TROUBLE[e.code] ?? TROUBLE[2])),
-      { enableHighAccuracy: true, timeout: 20000, maximumAge: 5 * 60000 },
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 15000 },
     );
   });
 }

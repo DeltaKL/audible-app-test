@@ -278,11 +278,6 @@ export class MadeUpAudible {
     return link;
   }
 
-  /** The connection ends, for example because the phone is too far away. */
-  hangUp() {
-    this.#dropLink();
-  }
-
   #dropLink() {
     const link = this.link;
     if (!link) return;

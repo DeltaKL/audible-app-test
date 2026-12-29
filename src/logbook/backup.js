@@ -22,9 +22,11 @@ const pack = (key, value) => (value instanceof Uint8Array ? { $bytes: toBase64(v
 const unpack = (key, value) =>
   typeof value?.$bytes === 'string' ? Uint8Array.from(atob(value.$bytes), (c) => c.charCodeAt(0)) : value;
 
+const KIND_NAMES = { practice: 'practice', test: 'Bluetooth test', real: 'real' };
+
 const checkNumber = (text) => crc32(new TextEncoder().encode(text));
 
-/** Text of a backup file. `kind` is 'practice' or 'real', `content` comes from Logbook.everything(). */
+/** Text of a backup file. `kind` is 'practice', 'test' or 'real', `content` comes from Logbook.everything(). */
 export function writeBackup(kind, content, madeAt) {
   const text = JSON.stringify(content, pack);
   return JSON.stringify({ format: FORMAT, version: VERSION, kind, madeAt, check: checkNumber(text) }).slice(0, -1) + `,"content":${text}}`;
@@ -42,7 +44,7 @@ export function readBackup(text, kind) {
   if (!(file.version <= VERSION)) throw new Error('This backup comes from a newer version of the app. Update the app first.');
   if (checkNumber(JSON.stringify(file.content)) !== file.check) throw new Error('This backup is damaged. Nothing was changed.');
   if (file.kind !== kind) {
-    throw new Error(`This backup holds ${file.kind === 'practice' ? 'practice' : 'real'} jumps. Practice and real jumps never mix.`);
+    throw new Error(`This backup holds ${KIND_NAMES[file.kind] ?? 'other'} jumps, and this logbook ${KIND_NAMES[kind]} jumps. They never mix.`);
   }
   try {
     const content = JSON.parse(JSON.stringify(file.content), unpack);
@@ -123,6 +125,7 @@ function checkDevice(d) {
   const good =
     isDevice(d.id) && Number.isInteger(d.storedUpTo) &&
     Object.entries(d.labels ?? {}).every(([n, text]) => /^[1-8]$/.test(n) && isText(text, 30)) &&
+    (!d.lastPlace || (isPosition(d.lastPlace) && isTime(d.lastPlace.at))) &&
     (!h || (isTime(d.seenAt) && h.deviceId === d.id && Number.isInteger(h.battery) && Number.isInteger(h.settingsNumber) && typeof h.program === 'string'));
   if (!good) throw new Error('audible');
 }

@@ -76,11 +76,13 @@ export function alarms({ device, settings, draft, preset, unit, busy, note, offe
     <p class="safety">${SAFETY}</p>`;
 }
 
-/** Over the screen while the audible waits for its buttons. */
+/** Over the screen while the audible waits for its buttons. `drawn` only for the made-up one. */
 export function waitingSheet(drawn) {
   return `<div class="card"><h2 id="sheet-title">Now look at the audible</h2>
       <p>Check what its screen says. Centre accepts, and left refuses. Until you accept, it keeps its old heights.</p>
-      <p class="soft">This one is drawn. After centre, press centre again both times that a dot fills.</p>
-      <div id="drawn">${drawn}</div>
+      ${drawn
+        ? `<p class="soft">This one is drawn. After centre, press centre again both times that a dot fills.</p>
+      <div id="drawn">${drawn}</div>`
+        : '<p class="soft">Follow the steps on its screen. You have 60 seconds.</p>'}
       <button class="plain" data-do="hideAudible">Close, and look later</button></div>`;
 }

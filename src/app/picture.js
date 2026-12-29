@@ -16,7 +16,7 @@ function wrap(ctx, text, width) {
 }
 
 /** Draws on a canvas. `extra` is a line the owner typed in. */
-export async function drawPicture(canvas, { me, line, facts, from, to, extra = '', practice }) {
+export async function drawPicture(canvas, { me, line, facts, from, to, extra = '', badge }) {
   await Promise.all([`700 100px ${TITLE}`, `400 40px ${TEXT}`, `600 40px ${TEXT}`].map((font) => document.fonts.load(font)));
   const { width, height } = Object.assign(canvas, SIZE);
   const ctx = canvas.getContext('2d');
@@ -27,9 +27,9 @@ export async function drawPicture(canvas, { me, line, facts, from, to, extra = '
 
   ctx.fillStyle = INK;
   let y = 90;
-  if (practice) {
+  if (badge) {
     ctx.font = `600 34px ${TEXT}`;
-    ctx.fillText('Practice, with made-up jumps', left, y);
+    ctx.fillText(badge, left, y);
     y += 20;
   }
   let size = 150;
